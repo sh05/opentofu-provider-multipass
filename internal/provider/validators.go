@@ -129,6 +129,39 @@ func (v sizeValidator) MarkdownDescription(ctx context.Context) string {
 	return v.Description(ctx)
 }
 
+// parseSizeToBytes parses a Multipass size string (integer bytes or number/decimal
+// with K, M, or G suffix) into an exact byte count.
+func parseSizeToBytes(value string) (*big.Rat, error) {
+	matches := sizeRegexp.FindStringSubmatch(value)
+	if matches == nil {
+		return nil, fmt.Errorf("invalid format: expected positive integer bytes or a number with K, M, or G suffix (e.g. '512M', '1.5G', '1073741824')")
+	}
+
+	numStr := matches[1]
+	unit := strings.ToUpper(matches[2])
+
+	if unit == "" && strings.Contains(numStr, ".") {
+		return nil, fmt.Errorf("cannot use a decimal without a K, M, or G suffix")
+	}
+
+	bytesVal, ok := new(big.Rat).SetString(numStr)
+	if !ok {
+		return nil, fmt.Errorf("could not be parsed as a number")
+	}
+
+	var multiplier int64 = 1
+	switch unit {
+	case "K":
+		multiplier = 1024
+	case "M":
+		multiplier = 1024 * 1024
+	case "G":
+		multiplier = 1024 * 1024 * 1024
+	}
+	bytesVal.Mul(bytesVal, big.NewRat(multiplier, 1))
+	return bytesVal, nil
+}
+
 func (v sizeValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
@@ -144,48 +177,15 @@ func (v sizeValidator) ValidateString(_ context.Context, req validator.StringReq
 		return
 	}
 
-	matches := sizeRegexp.FindStringSubmatch(value)
-	if matches == nil {
+	bytesVal, err := parseSizeToBytes(value)
+	if err != nil {
 		resp.Diagnostics.AddAttributeError(
 			req.Path,
 			fmt.Sprintf("Invalid %s Value", v.fieldName),
-			fmt.Sprintf("%s value %q has an invalid format: expected positive integer bytes or a number with K, M, or G suffix (e.g. '512M', '1.5G', '1073741824').", v.fieldName, value),
+			fmt.Sprintf("%s value %q %s.", v.fieldName, value, err),
 		)
 		return
 	}
-
-	numStr := matches[1]
-	unit := strings.ToUpper(matches[2])
-
-	if unit == "" && strings.Contains(numStr, ".") {
-		resp.Diagnostics.AddAttributeError(
-			req.Path,
-			fmt.Sprintf("Invalid %s Value", v.fieldName),
-			fmt.Sprintf("%s value %q cannot use a decimal without a K, M, or G suffix.", v.fieldName, value),
-		)
-		return
-	}
-
-	bytesVal, ok := new(big.Rat).SetString(numStr)
-	if !ok {
-		resp.Diagnostics.AddAttributeError(
-			req.Path,
-			fmt.Sprintf("Invalid %s Value", v.fieldName),
-			fmt.Sprintf("%s value %q could not be parsed as a number.", v.fieldName, value),
-		)
-		return
-	}
-
-	var multiplier int64 = 1
-	switch unit {
-	case "K":
-		multiplier = 1024
-	case "M":
-		multiplier = 1024 * 1024
-	case "G":
-		multiplier = 1024 * 1024 * 1024
-	}
-	bytesVal.Mul(bytesVal, big.NewRat(multiplier, 1))
 
 	if bytesVal.Cmp(big.NewRat(v.minBytes, 1)) < 0 {
 		resp.Diagnostics.AddAttributeError(

@@ -48,6 +48,7 @@ func makeInstanceResourceValue(t *testing.T, ctx context.Context, schemaResp res
 		"bridged":            tftypes.NewValue(tftypes.Bool, nil),
 		"networks":           tftypes.NewValue(objType.AttributeTypes["networks"], nil),
 		"mounts":             tftypes.NewValue(objType.AttributeTypes["mounts"], nil),
+		"desired_state":      tftypes.NewValue(tftypes.String, nil),
 		"state":              tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
 		"release":            tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
 		"image_hash":         tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
@@ -369,8 +370,9 @@ func TestInstanceResourceMounts(t *testing.T) {
 			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
 		}
 
-		// Expect: umount /mod, umount /rm, mount /add, mount /mod, info
+		// Expect: info (pre-update), umount /mod, umount /rm, mount /add, mount /mod, info (post-update)
 		want := [][]string{
+			{"info", "mnt-vm", "--format", "json"},
 			{"umount", "mnt-vm:/mod"},
 			{"umount", "mnt-vm:/rm"},
 			{"mount", "/src/add", "mnt-vm:/add"},
@@ -679,6 +681,254 @@ func TestNetworksDataSourceRead(t *testing.T) {
 		d.Read(ctx, datasource.ReadRequest{}, resp)
 		if !resp.Diagnostics.HasError() {
 			t.Fatal("expected diagnostic error")
+		}
+	})
+}
+
+func TestInstanceResourceLifecycleAndResize(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("create with desired_state Stopped stops instance", func(t *testing.T) {
+		var calls [][]string
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			calls = append(calls, args)
+			if args[0] == "info" {
+				return []byte(`{"info":{"lc-vm":{"state":"Stopped","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[]}}}`), nil, nil
+			}
+			return nil, nil, nil
+		})
+
+		planVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"name":          tftypes.NewValue(tftypes.String, "lc-vm"),
+			"desired_state": tftypes.NewValue(tftypes.String, "Stopped"),
+		})
+		resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+		r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Raw: planVal, Schema: schemaResp.Schema}}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		}
+		want := [][]string{
+			{"launch", "--name", "lc-vm", "--timeout", "900"},
+			{"stop", "lc-vm"},
+			{"info", "lc-vm", "--format", "json"},
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %v, want %v", calls, want)
+		}
+	})
+
+	t.Run("create with desired_state Suspended suspends instance", func(t *testing.T) {
+		var calls [][]string
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			calls = append(calls, args)
+			if args[0] == "info" {
+				return []byte(`{"info":{"lc-vm":{"state":"Suspended","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[]}}}`), nil, nil
+			}
+			return nil, nil, nil
+		})
+
+		planVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"name":          tftypes.NewValue(tftypes.String, "lc-vm"),
+			"desired_state": tftypes.NewValue(tftypes.String, "Suspended"),
+		})
+		resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+		r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Raw: planVal, Schema: schemaResp.Schema}}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		}
+		want := [][]string{
+			{"launch", "--name", "lc-vm", "--timeout", "900"},
+			{"suspend", "lc-vm"},
+			{"info", "lc-vm", "--format", "json"},
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %v, want %v", calls, want)
+		}
+	})
+
+	t.Run("read tracks desired_state drift only when set", func(t *testing.T) {
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
+			return []byte(`{"info":{"lc-vm":{"state":"Stopped","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[]}}}`), nil, nil
+		})
+
+		withDesired := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"id":            tftypes.NewValue(tftypes.String, "lc-vm"),
+			"name":          tftypes.NewValue(tftypes.String, "lc-vm"),
+			"desired_state": tftypes.NewValue(tftypes.String, "Running"),
+			"state":         tftypes.NewValue(tftypes.String, "Running"),
+			"release":       tftypes.NewValue(tftypes.String, "Ubuntu 24.04 LTS"),
+			"image_hash":    tftypes.NewValue(tftypes.String, "h1"),
+			"ipv4":          tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{}),
+		})
+		resp1 := &resource.ReadResponse{State: tfsdk.State{Raw: withDesired, Schema: schemaResp.Schema}}
+		r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Raw: withDesired, Schema: schemaResp.Schema}}, resp1)
+		var got1 InstanceResourceModel
+		_ = resp1.State.Get(ctx, &got1)
+		if got1.DesiredState.ValueString() != "Stopped" {
+			t.Fatalf("expected desired_state drift to Stopped, got %v", got1.DesiredState)
+		}
+
+		withoutDesired := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"id":         tftypes.NewValue(tftypes.String, "lc-vm"),
+			"name":       tftypes.NewValue(tftypes.String, "lc-vm"),
+			"state":      tftypes.NewValue(tftypes.String, "Running"),
+			"release":    tftypes.NewValue(tftypes.String, "Ubuntu 24.04 LTS"),
+			"image_hash": tftypes.NewValue(tftypes.String, "h1"),
+			"ipv4":       tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{}),
+		})
+		resp2 := &resource.ReadResponse{State: tfsdk.State{Raw: withoutDesired, Schema: schemaResp.Schema}}
+		r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Raw: withoutDesired, Schema: schemaResp.Schema}}, resp2)
+		var got2 InstanceResourceModel
+		_ = resp2.State.Get(ctx, &got2)
+		if !got2.DesiredState.IsNull() {
+			t.Fatalf("expected unset desired_state to stay null, got %v", got2.DesiredState)
+		}
+	})
+
+	t.Run("update resizes running instance via stop set start", func(t *testing.T) {
+		var calls [][]string
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			calls = append(calls, args)
+			if args[0] == "info" {
+				return []byte(`{"info":{"rs-vm":{"state":"Running","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":["192.168.64.5"]}}}`), nil, nil
+			}
+			return nil, nil, nil
+		})
+
+		priorVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"id":         tftypes.NewValue(tftypes.String, "rs-vm"),
+			"name":       tftypes.NewValue(tftypes.String, "rs-vm"),
+			"cpu":        tftypes.NewValue(tftypes.String, "1"),
+			"memory":     tftypes.NewValue(tftypes.String, "1G"),
+			"disk":       tftypes.NewValue(tftypes.String, "5G"),
+			"state":      tftypes.NewValue(tftypes.String, "Running"),
+			"release":    tftypes.NewValue(tftypes.String, "Ubuntu 24.04 LTS"),
+			"image_hash": tftypes.NewValue(tftypes.String, "h1"),
+			"ipv4":       tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{}),
+		})
+		planVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"name":   tftypes.NewValue(tftypes.String, "rs-vm"),
+			"cpu":    tftypes.NewValue(tftypes.String, "2"),
+			"memory": tftypes.NewValue(tftypes.String, "4G"),
+			"disk":   tftypes.NewValue(tftypes.String, "10G"),
+		})
+
+		resp := &resource.UpdateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+		r.Update(ctx, resource.UpdateRequest{
+			State: tfsdk.State{Raw: priorVal, Schema: schemaResp.Schema},
+			Plan:  tfsdk.Plan{Raw: planVal, Schema: schemaResp.Schema},
+		}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		}
+
+		want := [][]string{
+			{"info", "rs-vm", "--format", "json"},
+			{"stop", "rs-vm"},
+			{"set", "local.rs-vm.cpus=2"},
+			{"set", "local.rs-vm.memory=4G"},
+			{"set", "local.rs-vm.disk=10G"},
+			{"start", "rs-vm"},
+			{"info", "rs-vm", "--format", "json"},
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %v, want %v", calls, want)
+		}
+	})
+
+	t.Run("update resize with desired_state Stopped does not restart", func(t *testing.T) {
+		var calls [][]string
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			calls = append(calls, args)
+			if args[0] == "info" {
+				if len(calls) == 1 {
+					return []byte(`{"info":{"rs-vm":{"state":"Running","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[]}}}`), nil, nil
+				}
+				return []byte(`{"info":{"rs-vm":{"state":"Stopped","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[]}}}`), nil, nil
+			}
+			return nil, nil, nil
+		})
+
+		priorVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"id":            tftypes.NewValue(tftypes.String, "rs-vm"),
+			"name":          tftypes.NewValue(tftypes.String, "rs-vm"),
+			"memory":        tftypes.NewValue(tftypes.String, "1G"),
+			"desired_state": tftypes.NewValue(tftypes.String, "Running"),
+			"state":         tftypes.NewValue(tftypes.String, "Running"),
+			"release":       tftypes.NewValue(tftypes.String, "Ubuntu 24.04 LTS"),
+			"image_hash":    tftypes.NewValue(tftypes.String, "h1"),
+			"ipv4":          tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{}),
+		})
+		planVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"name":          tftypes.NewValue(tftypes.String, "rs-vm"),
+			"memory":        tftypes.NewValue(tftypes.String, "2G"),
+			"desired_state": tftypes.NewValue(tftypes.String, "Stopped"),
+		})
+
+		resp := &resource.UpdateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+		r.Update(ctx, resource.UpdateRequest{
+			State: tfsdk.State{Raw: priorVal, Schema: schemaResp.Schema},
+			Plan:  tfsdk.Plan{Raw: planVal, Schema: schemaResp.Schema},
+		}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		}
+
+		want := [][]string{
+			{"info", "rs-vm", "--format", "json"},
+			{"stop", "rs-vm"},
+			{"set", "local.rs-vm.memory=2G"},
+			{"info", "rs-vm", "--format", "json"},
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %v, want %v", calls, want)
+		}
+	})
+
+	t.Run("update Stopped to Suspended calls start then suspend", func(t *testing.T) {
+		var calls [][]string
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			calls = append(calls, args)
+			if args[0] == "info" {
+				if len(calls) == 1 {
+					return []byte(`{"info":{"sus-vm":{"state":"Stopped","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[]}}}`), nil, nil
+				}
+				return []byte(`{"info":{"sus-vm":{"state":"Suspended","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[]}}}`), nil, nil
+			}
+			return nil, nil, nil
+		})
+
+		priorVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"id":            tftypes.NewValue(tftypes.String, "sus-vm"),
+			"name":          tftypes.NewValue(tftypes.String, "sus-vm"),
+			"desired_state": tftypes.NewValue(tftypes.String, "Stopped"),
+			"state":         tftypes.NewValue(tftypes.String, "Stopped"),
+			"release":       tftypes.NewValue(tftypes.String, "Ubuntu 24.04 LTS"),
+			"image_hash":    tftypes.NewValue(tftypes.String, "h1"),
+			"ipv4":          tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{}),
+		})
+		planVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"name":          tftypes.NewValue(tftypes.String, "sus-vm"),
+			"desired_state": tftypes.NewValue(tftypes.String, "Suspended"),
+		})
+
+		resp := &resource.UpdateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+		r.Update(ctx, resource.UpdateRequest{
+			State: tfsdk.State{Raw: priorVal, Schema: schemaResp.Schema},
+			Plan:  tfsdk.Plan{Raw: planVal, Schema: schemaResp.Schema},
+		}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		}
+
+		want := [][]string{
+			{"info", "sus-vm", "--format", "json"},
+			{"start", "sus-vm"},
+			{"suspend", "sus-vm"},
+			{"info", "sus-vm", "--format", "json"},
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %v, want %v", calls, want)
 		}
 	})
 }

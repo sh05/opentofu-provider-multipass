@@ -67,6 +67,7 @@ type InstanceResourceModel struct {
 	Bridged          types.Bool     `tfsdk:"bridged"`
 	Networks         types.List     `tfsdk:"networks"`
 	Mounts           types.Set      `tfsdk:"mounts"`
+	DesiredState     types.String   `tfsdk:"desired_state"`
 	State            types.String   `tfsdk:"state"`
 	Release          types.String   `tfsdk:"release"`
 	ImageHash        types.String   `tfsdk:"image_hash"`
@@ -108,30 +109,30 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				},
 			},
 			"cpu": schema.StringAttribute{
-				MarkdownDescription: "Number of CPUs to allocate (minimum: 1)",
+				MarkdownDescription: "Number of CPUs to allocate (minimum: 1). Changes are applied in place (stopping and restoring the instance if needed).",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					requiresReplaceIfRemoved{},
 				},
 				Validators: []validator.String{
 					cpuValidator{},
 				},
 			},
 			"memory": schema.StringAttribute{
-				MarkdownDescription: "Amount of memory to allocate (e.g. '1G', '512M'; minimum: 512M)",
+				MarkdownDescription: "Amount of memory to allocate (e.g. '1G', '512M'; minimum: 512M). Changes are applied in place (stopping and restoring the instance if needed).",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					requiresReplaceIfRemoved{},
 				},
 				Validators: []validator.String{
 					sizeValidator{minBytes: minMemoryBytes, minHuman: "512M", fieldName: "Memory"},
 				},
 			},
 			"disk": schema.StringAttribute{
-				MarkdownDescription: "Disk space to allocate (e.g. '5G', '10G'; minimum: 1G)",
+				MarkdownDescription: "Disk space to allocate (e.g. '5G', '10G'; minimum: 1G). Expansions are applied in place; shrinking requires replacement.",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					diskRequiresReplaceOnShrink{},
 				},
 				Validators: []validator.String{
 					sizeValidator{minBytes: minDiskBytes, minHuman: "1G", fieldName: "Disk"},
@@ -233,6 +234,13 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 							ElementType:         types.StringType,
 						},
 					},
+				},
+			},
+			"desired_state": schema.StringAttribute{
+				MarkdownDescription: "Desired power state of the instance: `Running`, `Stopped`, or `Suspended`. When unset, power state is not actively enforced.",
+				Optional:            true,
+				Validators: []validator.String{
+					oneOfValidator{allowed: []string{"Running", "Stopped", "Suspended"}, fieldName: "Desired State"},
 				},
 			},
 			"state": schema.StringAttribute{
@@ -397,6 +405,13 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		}
 	}
 
+	if !data.DesiredState.IsNull() && !data.DesiredState.IsUnknown() && data.DesiredState.ValueString() != "Running" {
+		if err := r.reconcilePowerState(ctx, data.Name.ValueString(), "Running", data.DesiredState.ValueString()); err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to set desired state after creation, got error: %s", err))
+			return
+		}
+	}
+
 	instance, err := r.client.GetInstance(ctx, data.Name.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read instance after creation, got error: %s", err))
@@ -463,6 +478,13 @@ func (r *InstanceResource) Read(ctx context.Context, req resource.ReadRequest, r
 		data.Mounts = updatedSet
 	}
 
+	if !data.DesiredState.IsNull() && !data.DesiredState.IsUnknown() {
+		switch instance.State {
+		case "Running", "Stopped", "Suspended":
+			data.DesiredState = types.StringValue(instance.State)
+		}
+	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -486,23 +508,77 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
 
-	// Most attribute changes require replacement. For in-place updates (such as
-	// timeouts-only changes), refresh computed attributes from Multipass so no
-	// unknown values are written to state.
+	// Apply in-place updates for hardware sizing (stop -> set -> restore), mounts,
+	// and desired power state, then refresh computed attributes from Multipass.
+	name := data.Name.ValueString()
 	data.Id = state.Id
 
-	resp.Diagnostics.Append(r.reconcileMounts(ctx, data.Name.ValueString(), state.Mounts, data.Mounts)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	instance, err := r.client.GetInstance(ctx, data.Name.ValueString())
+	current, err := r.client.GetInstance(ctx, name)
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read instance during update, got error: %s", err))
 		return
 	}
+	currentState := current.State
 
-	r.updateModelFromInstance(&data, instance)
+	cpuChanged := !data.CPU.Equal(state.CPU) && !data.CPU.IsNull()
+	memoryChanged := !data.Memory.Equal(state.Memory) && !data.Memory.IsNull()
+	diskChanged := !data.Disk.Equal(state.Disk) && !data.Disk.IsNull()
+	needsResize := cpuChanged || memoryChanged || diskChanged
+
+	if needsResize {
+		if currentState != "Stopped" {
+			if err := r.client.StopInstance(ctx, name); err != nil {
+				resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to stop instance for resize, got error: %s", err))
+				return
+			}
+			currentState = "Stopped"
+		}
+		if cpuChanged {
+			if err := r.client.SetInstanceConfig(ctx, name, "cpus", data.CPU.ValueString()); err != nil {
+				resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update CPU configuration, got error: %s", err))
+				return
+			}
+		}
+		if memoryChanged {
+			if err := r.client.SetInstanceConfig(ctx, name, "memory", data.Memory.ValueString()); err != nil {
+				resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update memory configuration, got error: %s", err))
+				return
+			}
+		}
+		if diskChanged {
+			if err := r.client.SetInstanceConfig(ctx, name, "disk", data.Disk.ValueString()); err != nil {
+				resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update disk configuration, got error: %s", err))
+				return
+			}
+		}
+	}
+
+	resp.Diagnostics.Append(r.reconcileMounts(ctx, name, state.Mounts, data.Mounts)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	targetState := ""
+	if !data.DesiredState.IsNull() && !data.DesiredState.IsUnknown() {
+		targetState = data.DesiredState.ValueString()
+	} else if needsResize {
+		targetState = current.State
+	}
+
+	if targetState != "" {
+		if err := r.reconcilePowerState(ctx, name, currentState, targetState); err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to reconcile instance power state, got error: %s", err))
+			return
+		}
+	}
+
+	refreshed, err := r.client.GetInstance(ctx, name)
+	if err != nil {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read instance after update, got error: %s", err))
+		return
+	}
+
+	r.updateModelFromInstance(&data, refreshed)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
@@ -621,6 +697,28 @@ func mountModelsEqual(ctx context.Context, a, b MountModel) bool {
 	aGID, _ := decodeStringList(ctx, a.GIDMap)
 	bGID, _ := decodeStringList(ctx, b.GIDMap)
 	return slices.Equal(aGID, bGID)
+}
+
+func (r *InstanceResource) reconcilePowerState(ctx context.Context, name, currentState, targetState string) error {
+	if currentState == targetState {
+		return nil
+	}
+
+	switch targetState {
+	case "Running":
+		return r.client.StartInstance(ctx, name)
+	case "Stopped":
+		return r.client.StopInstance(ctx, name)
+	case "Suspended":
+		if currentState == "Stopped" {
+			if err := r.client.StartInstance(ctx, name); err != nil {
+				return err
+			}
+		}
+		return r.client.SuspendInstance(ctx, name)
+	default:
+		return fmt.Errorf("unsupported target state %q", targetState)
+	}
 }
 
 func (r *InstanceResource) reconcileMounts(ctx context.Context, instanceName string, stateSet, planSet types.Set) diag.Diagnostics {

@@ -399,3 +399,19 @@ func (c *MultipassClient) ListNetworks(ctx context.Context) ([]common.MultipassN
 
 	return networkList.List, nil
 }
+
+// SetInstanceConfig updates a stopped instance setting via `multipass set local.<name>.<key>=<value>`.
+func (c *MultipassClient) SetInstanceConfig(ctx context.Context, name, key, value string) error {
+	args := []string{"set", fmt.Sprintf("local.%s.%s=%s", name, key, value)}
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
+	if err != nil {
+		return fmt.Errorf("failed to set %s=%s for instance %s: %w, output: %s", key, value, name, err, formatCommandOutput(stdout, stderr))
+	}
+
+	return nil
+}

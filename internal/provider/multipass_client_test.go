@@ -644,6 +644,33 @@ func TestMultipassClientListNetworks(t *testing.T) {
 	})
 }
 
+func TestMultipassClientSetInstanceConfig(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		var gotArgs []string
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			gotArgs = args
+			return nil, nil, nil
+		})
+		if err := client.SetInstanceConfig(context.Background(), "dev-vm", "memory", "4G"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := []string{"set", "local.dev-vm.memory=4G"}
+		if !reflect.DeepEqual(gotArgs, want) {
+			t.Fatalf("args = %v, want %v", gotArgs, want)
+		}
+	})
+
+	t.Run("error includes stderr", func(t *testing.T) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
+			return nil, []byte("cannot resize running instance"), errors.New("exit status 2")
+		})
+		err := client.SetInstanceConfig(context.Background(), "dev-vm", "disk", "20G")
+		if err == nil || !strings.Contains(err.Error(), "cannot resize running instance") {
+			t.Fatalf("expected stderr in error, got: %v", err)
+		}
+	})
+}
+
 func TestMultipassClientContextPropagation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
