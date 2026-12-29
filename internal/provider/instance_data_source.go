@@ -162,6 +162,7 @@ func (d *InstanceDataSource) Read(ctx context.Context, req datasource.ReadReques
 		// Convert to data model
 		instanceData := d.convertToDataModel(instance)
 		data.Instance = &instanceData
+		data.Instances = nil
 		data.Id = types.StringValue(instanceName)
 	} else {
 		// List all instances
@@ -179,6 +180,7 @@ func (d *InstanceDataSource) Read(ctx context.Context, req datasource.ReadReques
 			instanceDataList[i] = d.convertToDataModel(&instance)
 		}
 
+		data.Instance = nil
 		data.Instances = instanceDataList
 		data.Id = types.StringValue("all-instances")
 	}

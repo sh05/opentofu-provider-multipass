@@ -33,16 +33,18 @@ type InstanceResource struct {
 
 // InstanceResourceModel describes the resource data model.
 type InstanceResourceModel struct {
-	Id               types.String   `tfsdk:"id"`
-	Name             types.String   `tfsdk:"name"`
-	Image            types.String   `tfsdk:"image"`
-	CPU              types.String   `tfsdk:"cpu"`
-	Memory           types.String   `tfsdk:"memory"`
-	Disk             types.String   `tfsdk:"disk"`
-	CloudInit        types.String   `tfsdk:"cloud_init"`
-	State            types.String   `tfsdk:"state"`
-	IPv4             types.List     `tfsdk:"ipv4"`
-	Timeouts         timeouts.Value `tfsdk:"timeouts"`
+	Id        types.String   `tfsdk:"id"`
+	Name      types.String   `tfsdk:"name"`
+	Image     types.String   `tfsdk:"image"`
+	CPU       types.String   `tfsdk:"cpu"`
+	Memory    types.String   `tfsdk:"memory"`
+	Disk      types.String   `tfsdk:"disk"`
+	CloudInit types.String   `tfsdk:"cloud_init"`
+	State     types.String   `tfsdk:"state"`
+	Release   types.String   `tfsdk:"release"`
+	ImageHash types.String   `tfsdk:"image_hash"`
+	IPv4      types.List     `tfsdk:"ipv4"`
+	Timeouts  timeouts.Value `tfsdk:"timeouts"`
 }
 
 func (r *InstanceResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -69,43 +71,35 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				},
 			},
 			"image": schema.StringAttribute{
-				MarkdownDescription: "Ubuntu image to use (e.g. 'ubuntu', '22.04', '20.04')",
+				MarkdownDescription: "Ubuntu image to use (e.g. 'ubuntu', '22.04', '24.04')",
 				Optional:            true,
-				Computed:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
-					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
 			"cpu": schema.StringAttribute{
-				MarkdownDescription: "Number of CPUs to allocate",
+				MarkdownDescription: "Number of CPUs to allocate (minimum: 1)",
 				Optional:            true,
-				Computed:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
-					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
 			"memory": schema.StringAttribute{
-				MarkdownDescription: "Amount of memory to allocate (e.g. '1G', '512M')",
+				MarkdownDescription: "Amount of memory to allocate (e.g. '1G', '512M'; minimum: 512M)",
 				Optional:            true,
-				Computed:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
-					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
 			"disk": schema.StringAttribute{
-				MarkdownDescription: "Disk space to allocate (e.g. '5G', '10G')",
+				MarkdownDescription: "Disk space to allocate (e.g. '5G', '10G'; minimum: 1G)",
 				Optional:            true,
-				Computed:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
-					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
 			"cloud_init": schema.StringAttribute{
-				MarkdownDescription: "Path to cloud-init configuration file",
+				MarkdownDescription: "Path or URL to a cloud-init configuration file",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
@@ -115,12 +109,26 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				MarkdownDescription: "Current state of the instance",
 				Computed:            true,
 			},
+			"release": schema.StringAttribute{
+				MarkdownDescription: "Ubuntu release running on the instance",
+				Computed:            true,
+			},
+			"image_hash": schema.StringAttribute{
+				MarkdownDescription: "Hash of the image used to launch the instance",
+				Computed:            true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
+			},
 			"ipv4": schema.ListAttribute{
 				MarkdownDescription: "IPv4 addresses assigned to the instance",
 				Computed:            true,
 				ElementType:         types.StringType,
 			},
-			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{
+		},
+
+		Blocks: map[string]schema.Block{
+			"timeouts": timeouts.Block(ctx, timeouts.Opts{
 				Create: true,
 				Read:   true,
 				Update: true,
@@ -155,7 +163,6 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 
 	// Read Terraform plan data into the model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -171,7 +178,6 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
 
-	// Create launch options with Terraform create timeout
 	opts := &common.LaunchOptions{
 		Name:      data.Name.ValueString(),
 		Image:     data.Image.ValueString(),
@@ -182,40 +188,32 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		Timeout:   createTimeout.String(),
 	}
 
-	// Launch the instance
-	tflog.Trace(ctx, "launching multipass instance", map[string]interface{}{"name": opts.Name})
+	tflog.Trace(ctx, "launching multipass instance", map[string]any{"name": opts.Name})
 
-	err := r.client.Launch(ctx, opts)
-	if err != nil {
+	if err := r.client.Launch(ctx, opts); err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to create instance, got error: %s", err))
 		return
 	}
 
-	// Set the ID
 	data.Id = data.Name
 
-	// Read the instance to get current state
 	instance, err := r.client.GetInstance(ctx, data.Name.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read instance after creation, got error: %s", err))
 		return
 	}
 
-	// Update the model with instance data
 	r.updateModelFromInstance(&data, instance)
 
 	tflog.Trace(ctx, "created multipass instance")
 
-	// Save data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (r *InstanceResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var data InstanceResourceModel
 
-	// Read Terraform prior state data into the model
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
-
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -227,15 +225,12 @@ func (r *InstanceResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 
-	// Create context with timeout
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 
-	// Get the instance
 	instance, err := r.client.GetInstance(ctx, data.Name.ValueString())
 	if err != nil {
 		if errors.Is(err, ErrInstanceNotFound) {
-			// Instance doesn't exist, remove from state
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -243,19 +238,18 @@ func (r *InstanceResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 
-	// Update the model with instance data
+	data.Id = data.Name
 	r.updateModelFromInstance(&data, instance)
 
-	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var data InstanceResourceModel
+	var state InstanceResourceModel
 
-	// Read Terraform plan data into the model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -267,24 +261,29 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
-	// Create context with timeout
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
 
-	// For now, most updates require replacement since Multipass doesn't support
-	// changing instance configuration after creation. The schema marks most
-	// attributes as requiring replacement.
+	// Most attribute changes require replacement. For in-place updates (such as
+	// timeouts-only changes), refresh computed attributes from Multipass so no
+	// unknown values are written to state.
+	data.Id = state.Id
 
-	// Save updated data into Terraform state
+	instance, err := r.client.GetInstance(ctx, data.Name.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read instance during update, got error: %s", err))
+		return
+	}
+
+	r.updateModelFromInstance(&data, instance)
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (r *InstanceResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var data InstanceResourceModel
 
-	// Read Terraform prior state data into the model
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
-
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -296,15 +295,16 @@ func (r *InstanceResource) Delete(ctx context.Context, req resource.DeleteReques
 		return
 	}
 
-	// Create context with timeout
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
 
-	// Delete the instance
-	tflog.Trace(ctx, "deleting multipass instance", map[string]interface{}{"name": data.Name.ValueString()})
+	tflog.Trace(ctx, "deleting multipass instance", map[string]any{"name": data.Name.ValueString()})
 
-	err := r.client.DeleteInstance(ctx, data.Name.ValueString(), true)
-	if err != nil {
+	if err := r.client.DeleteInstance(ctx, data.Name.ValueString(), true); err != nil {
+		if errors.Is(err, ErrInstanceNotFound) {
+			tflog.Trace(ctx, "multipass instance already deleted", map[string]any{"name": data.Name.ValueString()})
+			return
+		}
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to delete instance, got error: %s", err))
 		return
 	}
@@ -313,19 +313,31 @@ func (r *InstanceResource) Delete(ctx context.Context, req resource.DeleteReques
 }
 
 func (r *InstanceResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("name"), req, resp)
+	if req.ID == "" {
+		resp.Diagnostics.AddError(
+			"Invalid Import ID",
+			"Import ID must be a non-empty Multipass instance name.",
+		)
+		return
+	}
+
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), req.ID)...)
 }
 
-// updateModelFromInstance updates the resource model with data from a Multipass instance
+// updateModelFromInstance updates computed resource fields from a Multipass instance
+// without overwriting user-configured launch attributes.
 func (r *InstanceResource) updateModelFromInstance(data *InstanceResourceModel, instance *common.MultipassInstance) {
-	data.State = types.StringValue(instance.State)
-
-	// Convert IPv4 addresses to list
-	if len(instance.IPv4) > 0 {
-		ipv4Values := make([]attr.Value, len(instance.IPv4))
-		for i, ip := range instance.IPv4 {
-			ipv4Values[i] = types.StringValue(ip)
-		}
-		data.IPv4 = types.ListValueMust(types.StringType, ipv4Values)
+	if instance.Name != "" {
+		data.Id = types.StringValue(instance.Name)
 	}
+	data.State = types.StringValue(instance.State)
+	data.Release = types.StringValue(instance.Release)
+	data.ImageHash = types.StringValue(instance.ImageHash)
+
+	ipv4Values := make([]attr.Value, len(instance.IPv4))
+	for i, ip := range instance.IPv4 {
+		ipv4Values[i] = types.StringValue(ip)
+	}
+	data.IPv4 = types.ListValueMust(types.StringType, ipv4Values)
 }
