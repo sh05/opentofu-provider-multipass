@@ -4,12 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-OpenTofu / Terraform provider for [Canonical Multipass](https://multipass.run/), built with the **Terraform Plugin Framework** (Protocol v6) in Go. It currently implements:
+OpenTofu / Terraform provider for [Canonical Multipass](https://multipass.run/), built with the **Terraform Plugin Framework** (Protocol v6) in Go. It implements:
 
 - Provider configuration (`binary_path`)
-- `multipass_instance` resource (CRUD, `ImportState`, `timeouts` block, schema validators)
+- `multipass_instance` resource (CRUD, `ImportState`, `ValidateConfig`, `timeouts` block, `cloud_init` / `cloud_init_content` stdin, `bridged` / `networks`, in-place `mounts`, `desired_state`, in-place CPU/memory resize and disk expansion, schema validators)
 - `multipass_instance` data source (single instance lookup or list all instances)
-- `MultipassClient` CLI wrapper with injectable `CommandRunner` and flexible JSON models
+- `multipass_networks` data source (host network devices via `multipass networks --format json`)
+- `MultipassClient` CLI wrapper with injectable stdin-aware `CommandRunner` and flexible JSON models
 
 ## OpenTofu Conventions (Important)
 
@@ -32,10 +33,12 @@ make testacc        # Run acceptance tests (requires TF_ACC=1 and Multipass)
 ## Architecture & Key Rules
 
 - `main.go`: Serves the Protocol v6 provider at `registry.opentofu.org/sh05/multipass`.
-- `internal/common/models.go`: Flexible JSON structs handling Multipass CLI version differences (`cpu_count` string/number, `disks` object/array, `memory.used`/`usage`, `info.<name>` object/array).
-- `internal/provider/multipass_client.go`: All CLI methods accept `context.Context` as the first argument and execute through `CommandRunner` using `exec.CommandContext`. Missing instances wrap `ErrInstanceNotFound`. Deletion with `purge=true` uses scoped `multipass delete --purge <name>` (never global `multipass purge`).
-- `internal/provider/instance_resource.go`: `image`, `cpu`, `memory`, and `disk` are `Optional` (not `Computed`) with `RequiresReplace()` to avoid Unknown errors on minimal configs and spurious replacements from CLI formatting differences. Computed outputs (`id`, `state`, `release`, `image_hash`, `ipv4`) are always populated as known values (including empty `ipv4` list). `timeouts` uses `timeouts.Block` in `Blocks`.
-- `internal/provider/validators.go`: Schema validators matching `multipass launch --help` constraints (name 1-63 chars without underscores, CPU >= 1, memory >= 512M, disk >= 1G).
+- `internal/common/models.go`: Flexible JSON structs handling Multipass CLI version differences (`cpu_count` string/number, `disks` object/array, `memory.used`/`usage`, `info.<name>` object/array), typed `MountInfo`/`MountOptions`, and network structs.
+- `internal/provider/multipass_client.go`: All CLI methods accept `context.Context` as the first argument and execute through `CommandRunner(ctx, stdin, name, args...)` using `exec.CommandContext`. Missing instances wrap `ErrInstanceNotFound`. Deletion with `purge=true` uses scoped `multipass delete --purge <name>` (never global `multipass purge`). Unmount uses the real CLI subcommand `umount`.
+- `internal/provider/instance_resource.go`: `image`, `cpu`, `memory`, `disk`, `cloud_init`, `cloud_init_content`, `bridged`, `networks`, `mounts`, and `desired_state` are `Optional` (not `Computed`) to avoid unknown-value crashes and spurious replacements from CLI formatting differences. Computed outputs (`id`, `state`, `release`, `image_hash`, `ipv4`) are always populated as known values (including empty `ipv4` list). `Update` applies hardware resize (`stop -> set -> restore`), mount diffs, and `desired_state` reconciliation.
+- `internal/provider/plan_modifiers.go`: `requiresReplaceIfRemoved` (for `cpu`/`memory`) and `diskRequiresReplaceOnShrink` (allows in-place disk expansion; replaces on shrink/removal/unset-to-set).
+- `internal/provider/validators.go`: Schema validators matching Multipass CLI constraints (name 1-63 chars without underscores, CPU >= 1, memory >= 512M, disk >= 1G, MAC address, enums, paths, inline cloud-init).
+- `internal/provider/networks_data_source.go`: `data "multipass_networks"` implementation.
 
 ## Testing Rules
 

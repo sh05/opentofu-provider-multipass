@@ -18,19 +18,20 @@ resource "multipass_instance" "example" {
   name = "my-instance"
 }
 
-# Instance with custom configuration
+# Instance with custom configuration (cpu/memory update in place; disk expands in place)
 resource "multipass_instance" "custom" {
-  name   = "custom-instance"
-  image  = "22.04"
-  cpu    = "2"
-  memory = "2G"
-  disk   = "10G"
+  name          = "custom-instance"
+  image         = "24.04"
+  cpu           = "2"
+  memory        = "2G"
+  disk          = "10G"
+  desired_state = "Running"
 }
 
-# Instance with cloud-init
+# Instance with cloud-init file and timeouts
 resource "multipass_instance" "with_cloud_init" {
   name       = "cloud-init-instance"
-  image      = "22.04"
+  image      = "24.04"
   cpu        = "2"
   memory     = "4G"
   disk       = "20G"
@@ -41,6 +42,39 @@ resource "multipass_instance" "with_cloud_init" {
     create = "20m" # Cloud-init setup may take longer
     delete = "5m"
   }
+}
+
+# Instance with inline cloud-init, volume mounts, and extra network interface
+resource "multipass_instance" "dev" {
+  name   = "dev-instance"
+  image  = "24.04"
+  cpu    = "2"
+  memory = "2G"
+  disk   = "10G"
+
+  cloud_init_content = <<-EOF
+    #cloud-config
+    packages:
+      - git
+      - curl
+  EOF
+
+  bridged = false
+
+  networks = [
+    {
+      name = "en0"
+      mode = "auto"
+    }
+  ]
+
+  mounts = [
+    {
+      source = "/tmp/shared"
+      target = "/home/ubuntu/shared"
+      type   = "classic"
+    }
+  ]
 }
 ```
 
@@ -53,11 +87,16 @@ resource "multipass_instance" "with_cloud_init" {
 
 ### Optional
 
-- `cloud_init` (String) Path or URL to a cloud-init configuration file
-- `cpu` (String) Number of CPUs to allocate (minimum: 1)
-- `disk` (String) Disk space to allocate (e.g. '5G', '10G'; minimum: 1G)
+- `bridged` (Boolean) Attach the instance to the configured bridged network (`multipass launch --bridged`).
+- `cloud_init` (String) Path or URL to a cloud-init configuration file. Conflicts with `cloud_init_content`.
+- `cloud_init_content` (String) Inline cloud-init user-data YAML content passed to Multipass via stdin (`--cloud-init -`). Conflicts with `cloud_init`.
+- `cpu` (String) Number of CPUs to allocate (minimum: 1). Changes are applied in place (stopping and restoring the instance if needed).
+- `desired_state` (String) Desired power state of the instance: `Running`, `Stopped`, or `Suspended`. When unset, power state is not actively enforced.
+- `disk` (String) Disk space to allocate (e.g. '5G', '10G'; minimum: 1G). Expansions are applied in place; shrinking requires replacement.
 - `image` (String) Ubuntu image to use (e.g. 'ubuntu', '22.04', '24.04')
-- `memory` (String) Amount of memory to allocate (e.g. '1G', '512M'; minimum: 512M)
+- `memory` (String) Amount of memory to allocate (e.g. '1G', '512M'; minimum: 512M). Changes are applied in place (stopping and restoring the instance if needed).
+- `mounts` (Attributes Set) Host directories to mount inside the instance. Managed in place via `multipass mount` and `multipass umount`. (see [below for nested schema](#nestedatt--mounts))
+- `networks` (Attributes List) Additional network interfaces to attach at launch time (`multipass launch --network`). (see [below for nested schema](#nestedatt--networks))
 - `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
 
 ### Read-Only
@@ -67,6 +106,34 @@ resource "multipass_instance" "with_cloud_init" {
 - `ipv4` (List of String) IPv4 addresses assigned to the instance
 - `release` (String) Ubuntu release running on the instance
 - `state` (String) Current state of the instance
+
+<a id="nestedatt--mounts"></a>
+### Nested Schema for `mounts`
+
+Required:
+
+- `source` (String) Host directory path to mount.
+- `target` (String) Target mount path inside the instance.
+
+Optional:
+
+- `gid_map` (List of String) List of GID mappings in `<host>:<instance>` format.
+- `type` (String) Mount type: `classic` or `native`.
+- `uid_map` (List of String) List of UID mappings in `<host>:<instance>` format.
+
+
+<a id="nestedatt--networks"></a>
+### Nested Schema for `networks`
+
+Required:
+
+- `name` (String) Host network interface name (see `data.multipass_networks`), or `bridged`.
+
+Optional:
+
+- `mac` (String) Optional 6-octet colon-separated MAC address (e.g. `52:54:00:ab:cd:ef`).
+- `mode` (String) Network address mode: `auto` or `manual`.
+
 
 <a id="nestedblock--timeouts"></a>
 ### Nested Schema for `timeouts`

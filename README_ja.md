@@ -12,17 +12,19 @@ Multipassは、Linux、Windows、macOS向けの軽量VMマネージャーで、U
 
 ✅ **実装済み**
 - 🚀 Multipassインスタンスの作成、読み込み、更新、削除
-- 📊 既存インスタンスの照会とすべてのインスタンスの一覧表示
-- ⚙️ CPU、メモリ、ディスク、Ubuntuイメージバージョンの設定
-- 🔧 インスタンスのカスタマイズ用のCloud-initサポート
+- 📊 既存インスタンスの照会、全インスタンス一覧、ホストネットワーク一覧（`data.multipass_networks`）
+- ⚙️ CPU、メモリ、ディスク、Ubuntuイメージバージョンの設定（CPU/メモリのインプレース変更、ディスクのインプレース拡張）
+- 🔧 Cloud-initサポート：ファイル/URL指定（`cloud_init`）およびインラインYAML stdin渡し（`cloud_init_content`）
+- 💾 ボリュームマウント（`mounts`）：インプレース追加/変更/削除とアンマウントドリフト検知
+- 🌐 ネットワーク設定（`networks` / `bridged`）
+- 🔋 電源状態管理（`desired_state`: `Running`, `Stopped`, `Suspended`）
 - 📋 既存インスタンスのOpenTofu状態へのインポート
-- 🧪 包括的テストスイート
+- 🧪 モック単体テストおよび `TF_ACC=1` 分離済み受け入れテスト
 
 🔄 **今後の拡張機能** ([ロードマップ](#ロードマップ)を参照)
-- ネットワーク設定とポートフォワーディング
-- ボリュームマウントサポート
+- ポートフォワーディング管理
 - スナップショット管理
-- マルチプラットフォームバイナリリリース
+- コマンド実行用の Exec 操作
 
 ## インストール
 
@@ -155,10 +157,15 @@ Multipass Ubuntuインスタンスを管理します。
 **引数：**
 - `name`（必須） - インスタンス名（1〜63文字、英字始まり・英数字終わり、英数字とハイフンのみ）
 - `image`（オプション） - Ubuntuイメージ（例："22.04"、"24.04"。未指定時は Multipass 既定の最新 LTS）
-- `cpu`（オプション） - CPU数（正の整数、最小: 1）
-- `memory`（オプション） - メモリ割り当て（例："1G"、"512M"、"1.5G"。最小: 512M）
-- `disk`（オプション） - ディスク容量（例："5G"、"10G"。最小: 1G）
-- `cloud_init`（オプション） - Cloud-init設定ファイルのパスまたはURL
+- `cpu`（オプション） - CPU数（正の整数、最小: 1。変更時はインプレース更新し必要に応じ停止・復帰）
+- `memory`（オプション） - メモリ割り当て（例："1G"、"512M"、"1.5G"。最小: 512M。インプレース更新）
+- `disk`（オプション） - ディスク容量（例："5G"、"10G"。最小: 1G。拡張はインプレース、縮小は再作成）
+- `cloud_init`（オプション） - Cloud-init設定ファイルのパスまたはURL（`cloud_init_content` と排他）
+- `cloud_init_content`（オプション） - インライン Cloud-init YAML（`--cloud-init -` で stdin 渡し。`cloud_init` と排他）
+- `bridged`（オプション） - 設定済みブリッジネットワークへ接続（`--bridged`）
+- `networks`（オプション） - 追加ネットワークインターフェースのリスト（`name`、任意で `mode`: `auto`/`manual`、`mac`）
+- `mounts`（オプション） - ホストディレクトリマウントのセット（`source`, `target`, 任意で `type`: `classic`/`native`, `uid_map`, `gid_map`）。インプレース管理
+- `desired_state`（オプション） - 希望する電源状態（`Running`, `Stopped`, `Suspended`）
 - `timeouts`（オプション） - タイムアウト設定ブロック
   - `create`（オプション） - インスタンス作成のタイムアウト（デフォルト：15分）
   - `read`（オプション） - インスタンス読み込みのタイムアウト（デフォルト：5分）
@@ -184,6 +191,14 @@ Multipassインスタンスの情報を照会します。
 **属性：**
 - `instance` - 単一インスタンス情報（`name`が指定された場合）
 - `instances` - すべてのインスタンスのリスト（`name`が指定されていない場合）
+
+#### `multipass_networks`
+
+Multipass インスタンスで利用可能なホストネットワークデバイス一覧を取得します（`multipass networks`）。
+
+**属性：**
+- `id` - 固定識別子（`"networks"`）
+- `networks` - ホストネットワークデバイスのリスト（`name`, `type`, `description`）
 
 ## 開発
 
@@ -240,18 +255,21 @@ tofu apply
 
 ## ロードマップ
 
-### バージョン 0.2.0（次回リリース）
-- [ ] ネットワーク設定サポート
-- [ ] ポートフォワーディング管理
-- [ ] ボリュームマウント（`multipass mount`統合）
-- [ ] より良いエラーハンドリングと検証
-- [ ] 自動リリース用のCI/CDパイプライン
+### バージョン 0.1.0（現在）
+- [x] インスタンス CRUD、Import、`timeouts` ブロック
+- [x] `multipass_instance` / `multipass_networks` データソース
+- [x] Multipass CLI 仕様準拠のスキーマバリデーション
+- [x] インライン `cloud_init_content`（`--cloud-init -` stdin 渡し）
+- [x] ボリュームマウント（`mounts`）：インプレース更新とドリフト検知
+- [x] ネットワーク設定（`networks` / `bridged`）
+- [x] 電源状態管理（`desired_state`）および CPU/メモリ/ディスクのインプレースリサイズ
+- [x] モック単体テスト、`TF_ACC=1` 分離、GitHub Actions CI / GoReleaser v2 リリースワークフロー
 
-### バージョン 0.3.0
+### バージョン 0.2.0
+- [ ] ポートフォワーディング管理
 - [ ] スナップショット管理（`multipass snapshot`コマンド）
-- [ ] インスタンスライフサイクル操作（開始、停止、サスペンド、再起動）
 - [ ] コマンド実行用のExec操作
-- [ ] マルチプラットフォームバイナリリリース（Linux、macOS、Windows）
+- [ ] 受け入れテストカバレッジの拡充
 
 ### バージョン 1.0.0
 - [ ] 本番環境対応
