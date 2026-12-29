@@ -7,37 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-- Initial implementation of Terraform provider for Multipass
-- `multipass_instance` resource for managing VM instances
-- `multipass_instance` data source for querying instance information
-- Support for custom CPU, memory, and disk configurations
-- Cloud-init integration for VM customization
-- Import support for existing instances
-- Comprehensive examples and documentation
-
-### Changed
-- N/A
-
-### Deprecated
-- N/A
-
-### Removed
-- N/A
-
-### Fixed
-- N/A
-
-### Security
-- N/A
-
 ## [0.1.0] - TBD
 
 ### Added
-- Initial release of terraform-provider-multipass
-- Basic CRUD operations for Multipass instances
-- Data source for querying instance information
-- Examples and documentation
+- `multipass_instance` resource supporting CRUD, `ImportState`, `timeouts` block, `release`, and `image_hash`
+- Inline cloud-init user-data support via `cloud_init_content` (`--cloud-init -` stdin)
+- Volume mounts (`mounts`) with in-place add/modify/remove via `multipass mount`/`umount` and drift detection
+- Network configuration (`networks` and `bridged`) on instance launch
+- `multipass_networks` data source listing available host network interfaces
+- Power state management (`desired_state`: `Running`, `Stopped`, `Suspended`)
+- In-place CPU/memory updates and disk expansion via `multipass set local.<name>.<key>=<value>`
+- `multipass_instance` data source for querying a single instance or listing all instances
+- Plugin Framework schema validators matching Multipass CLI constraints
+- Mocked unit test suite using injectable `CommandRunner` and `TF_ACC=1` isolation for acceptance tests
+- GitHub Actions CI (`ci.yml`), GoReleaser v2 release workflow (`release.yml`), `.golangci.yml` v2, `terraform-registry-manifest.json`, and generated `docs/`
+
+### Fixed
+- Eliminated stdout pollution (`fmt.Printf` replaced with `tflog`), propagated `context.Context` to CLI calls, surfaced stderr with `ErrInstanceNotFound` drift detection, backfilled `GetInstance` name, switched purge deletion to scoped `multipass delete --purge <name>`, and rejected non-positive launch timeouts
+- Fixed `Optional` vs `Computed` unknown-value crashes, empty `ipv4` list handling, `timeouts` block syntax, `Update` unknown state handling, and `ImportState` attribute restoration
+- Removed accidentally committed arm64 binary and aligned OpenTofu plugin binary/archive/mirror naming (`terraform-provider-multipass` and `~/.terraform.d/plugins/...`)
 
 [Unreleased]: https://github.com/sh05/terraform-provider-multipass/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/sh05/terraform-provider-multipass/releases/tag/v0.1.0

@@ -12,17 +12,19 @@ Multipassは、Linux、Windows、macOS向けの軽量VMマネージャーで、U
 
 ✅ **実装済み**
 - 🚀 Multipassインスタンスの作成、読み込み、更新、削除
-- 📊 既存インスタンスの照会とすべてのインスタンスの一覧表示
-- ⚙️ CPU、メモリ、ディスク、Ubuntuイメージバージョンの設定
-- 🔧 インスタンスのカスタマイズ用のCloud-initサポート
+- 📊 既存インスタンスの照会、全インスタンス一覧、ホストネットワーク一覧（`data.multipass_networks`）
+- ⚙️ CPU、メモリ、ディスク、Ubuntuイメージバージョンの設定（CPU/メモリのインプレース変更、ディスクのインプレース拡張）
+- 🔧 Cloud-initサポート：ファイル/URL指定（`cloud_init`）およびインラインYAML stdin渡し（`cloud_init_content`）
+- 💾 ボリュームマウント（`mounts`）：インプレース追加/変更/削除とアンマウントドリフト検知
+- 🌐 ネットワーク設定（`networks` / `bridged`）
+- 🔋 電源状態管理（`desired_state`: `Running`, `Stopped`, `Suspended`）
 - 📋 既存インスタンスのOpenTofu状態へのインポート
-- 🧪 包括的テストスイート
+- 🧪 モック単体テストおよび `TF_ACC=1` 分離済み受け入れテスト
 
 🔄 **今後の拡張機能** ([ロードマップ](#ロードマップ)を参照)
-- ネットワーク設定とポートフォワーディング
-- ボリュームマウントサポート
+- ポートフォワーディング管理
 - スナップショット管理
-- マルチプラットフォームバイナリリリース
+- コマンド実行用の Exec 操作
 
 ## インストール
 
@@ -54,7 +56,18 @@ cd terraform-provider-multipass
 make install-local
 ```
 
-これにより、ローカル開発用にプロバイダーが `~/.opentofu/plugins/` にインストールされます。
+これにより、ローカル開発用プロバイダーバイナリ（`terraform-provider-multipass`）が `~/.terraform.d/plugins/registry.opentofu.org/sh05/multipass/0.1.0/<os>_<arch>/` にインストールされ、OpenTofu がローカルファイルシステムミラーとして自動認識します。
+
+ビルドのたびに再インストールせず開発したい場合は、`~/.tofurc` で `dev_overrides` を設定することもできます：
+
+```hcl
+provider_installation {
+  dev_overrides {
+    "registry.opentofu.org/sh05/multipass" = "/path/to/repo"
+  }
+  direct {}
+}
+```
 
 ## 使用方法
 
@@ -142,12 +155,17 @@ runcmd:
 Multipass Ubuntuインスタンスを管理します。
 
 **引数：**
-- `name`（必須） - インスタンス名
-- `image`（オプション） - Ubuntuイメージ（デフォルト：最新LTS）
-- `cpu`（オプション） - CPU数
-- `memory`（オプション） - メモリ割り当て（例："1G"、"512M"）
-- `disk`（オプション） - ディスク容量（例："5G"、"10G"）
-- `cloud_init`（オプション） - Cloud-init設定ファイルのパス
+- `name`（必須） - インスタンス名（1〜63文字、英字始まり・英数字終わり、英数字とハイフンのみ）
+- `image`（オプション） - Ubuntuイメージ（例："22.04"、"24.04"。未指定時は Multipass 既定の最新 LTS）
+- `cpu`（オプション） - CPU数（正の整数、最小: 1。変更時はインプレース更新し必要に応じ停止・復帰）
+- `memory`（オプション） - メモリ割り当て（例："1G"、"512M"、"1.5G"。最小: 512M。インプレース更新）
+- `disk`（オプション） - ディスク容量（例："5G"、"10G"。最小: 1G。拡張はインプレース、縮小は再作成）
+- `cloud_init`（オプション） - Cloud-init設定ファイルのパスまたはURL（`cloud_init_content` と排他）
+- `cloud_init_content`（オプション） - インライン Cloud-init YAML（`--cloud-init -` で stdin 渡し。`cloud_init` と排他）
+- `bridged`（オプション） - 設定済みブリッジネットワークへ接続（`--bridged`）
+- `networks`（オプション） - 追加ネットワークインターフェースのリスト（`name`、任意で `mode`: `auto`/`manual`、`mac`）
+- `mounts`（オプション） - ホストディレクトリマウントのセット（`source`, `target`, 任意で `type`: `classic`/`native`, `uid_map`, `gid_map`）。インプレース管理
+- `desired_state`（オプション） - 希望する電源状態（`Running`, `Stopped`, `Suspended`）
 - `timeouts`（オプション） - タイムアウト設定ブロック
   - `create`（オプション） - インスタンス作成のタイムアウト（デフォルト：15分）
   - `read`（オプション） - インスタンス読み込みのタイムアウト（デフォルト：5分）
@@ -157,6 +175,8 @@ Multipass Ubuntuインスタンスを管理します。
 **属性：**
 - `id` - インスタンス識別子（名前と同じ）
 - `state` - 現在のインスタンス状態
+- `release` - インスタンスで動作中の Ubuntu リリース
+- `image_hash` - インスタンス起動に使用されたイメージハッシュ
 - `ipv4` - インスタンスに割り当てられたIPv4アドレスのリスト
 
 ### データソース
@@ -172,12 +192,20 @@ Multipassインスタンスの情報を照会します。
 - `instance` - 単一インスタンス情報（`name`が指定された場合）
 - `instances` - すべてのインスタンスのリスト（`name`が指定されていない場合）
 
+#### `multipass_networks`
+
+Multipass インスタンスで利用可能なホストネットワークデバイス一覧を取得します（`multipass networks`）。
+
+**属性：**
+- `id` - 固定識別子（`"networks"`）
+- `networks` - ホストネットワークデバイスのリスト（`name`, `type`, `description`）
+
 ## 開発
 
 ### 前提条件
 
 - Go 1.23以上
-- Terraform 1.0以上
+- OpenTofu 1.6以上（または Terraform 1.0以上）
 - MultipassがインストールされてPATHでアクセス可能
 
 ### ビルド
@@ -227,18 +255,21 @@ tofu apply
 
 ## ロードマップ
 
-### バージョン 0.2.0（次回リリース）
-- [ ] ネットワーク設定サポート
-- [ ] ポートフォワーディング管理
-- [ ] ボリュームマウント（`multipass mount`統合）
-- [ ] より良いエラーハンドリングと検証
-- [ ] 自動リリース用のCI/CDパイプライン
+### バージョン 0.1.0（現在）
+- [x] インスタンス CRUD、Import、`timeouts` ブロック
+- [x] `multipass_instance` / `multipass_networks` データソース
+- [x] Multipass CLI 仕様準拠のスキーマバリデーション
+- [x] インライン `cloud_init_content`（`--cloud-init -` stdin 渡し）
+- [x] ボリュームマウント（`mounts`）：インプレース更新とドリフト検知
+- [x] ネットワーク設定（`networks` / `bridged`）
+- [x] 電源状態管理（`desired_state`）および CPU/メモリ/ディスクのインプレースリサイズ
+- [x] モック単体テスト、`TF_ACC=1` 分離、GitHub Actions CI / GoReleaser v2 リリースワークフロー
 
-### バージョン 0.3.0
+### バージョン 0.2.0
+- [ ] ポートフォワーディング管理
 - [ ] スナップショット管理（`multipass snapshot`コマンド）
-- [ ] インスタンスライフサイクル操作（開始、停止、サスペンド、再起動）
 - [ ] コマンド実行用のExec操作
-- [ ] マルチプラットフォームバイナリリリース（Linux、macOS、Windows）
+- [ ] 受け入れテストカバレッジの拡充
 
 ### バージョン 1.0.0
 - [ ] 本番環境対応
@@ -260,15 +291,22 @@ tofu apply
 
 ### リリースプロセス
 
-このプロジェクトは自動リリース用に[GoReleaser](https://goreleaser.com/)を使用します：
+このプロジェクトは自動リリース用に [GoReleaser](https://goreleaser.com/) v2 と GitHub Actions（`.github/workflows/release.yml`）を使用します：
+
+1. 以下の GitHub Actions Secrets を設定します：
+   - `GPG_PRIVATE_KEY` - チェックサム署名用の ASCII armor 形式 GPG 秘密鍵
+   - `PASSPHRASE` - GPG 秘密鍵のパスフレーズ
+   - `GPG_FINGERPRINT` - 署名鍵フィンガープリント（省略時はインポートした鍵のフィンガープリントを使用）
+2. バージョンタグを作成してプッシュします：
 
 ```bash
-# 新しいタグを作成
 git tag v0.1.0
 git push origin v0.1.0
-
-# GoReleaserが自動的にバイナリ付きのリリースを作成
 ```
+
+GoReleaser が `terraform-provider-multipass_<version>_<os>_<arch>.zip`、`terraform-registry-manifest.json`（Protocol v6.0）、および署名付きチェックサムを含むドラフトリリースを作成します。
+
+> **OpenTofu Registry 公開時の注意:** `opentofu/registry` の GitHub Issue フォーム UI から GPG 公開鍵とリポジトリ（`sh05/terraform-provider-multipass`）を申請してください。
 
 ## ライセンス
 

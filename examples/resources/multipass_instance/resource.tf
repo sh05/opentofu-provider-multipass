@@ -3,19 +3,20 @@ resource "multipass_instance" "example" {
   name = "my-instance"
 }
 
-# Instance with custom configuration
+# Instance with custom configuration (cpu/memory update in place; disk expands in place)
 resource "multipass_instance" "custom" {
-  name   = "custom-instance"
-  image  = "22.04"
-  cpu    = "2"
-  memory = "2G"
-  disk   = "10G"
+  name          = "custom-instance"
+  image         = "24.04"
+  cpu           = "2"
+  memory        = "2G"
+  disk          = "10G"
+  desired_state = "Running"
 }
 
-# Instance with cloud-init
+# Instance with cloud-init file and timeouts
 resource "multipass_instance" "with_cloud_init" {
   name       = "cloud-init-instance"
-  image      = "22.04"
+  image      = "24.04"
   cpu        = "2"
   memory     = "4G"
   disk       = "20G"
@@ -26,4 +27,37 @@ resource "multipass_instance" "with_cloud_init" {
     create = "20m" # Cloud-init setup may take longer
     delete = "5m"
   }
+}
+
+# Instance with inline cloud-init, volume mounts, and extra network interface
+resource "multipass_instance" "dev" {
+  name   = "dev-instance"
+  image  = "24.04"
+  cpu    = "2"
+  memory = "2G"
+  disk   = "10G"
+
+  cloud_init_content = <<-EOF
+    #cloud-config
+    packages:
+      - git
+      - curl
+  EOF
+
+  bridged = false
+
+  networks = [
+    {
+      name = "en0"
+      mode = "auto"
+    }
+  ]
+
+  mounts = [
+    {
+      source = "/tmp/shared"
+      target = "/home/ubuntu/shared"
+      type   = "classic"
+    }
+  ]
 }

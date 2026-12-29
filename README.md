@@ -12,17 +12,19 @@ Multipass is a lightweight VM manager for Linux, Windows and macOS that allows y
 
 ✅ **Implemented**
 - 🚀 Create, read, update, delete Multipass instances
-- 📊 Query existing instances and list all instances
-- ⚙️ Configure CPU, memory, disk, and Ubuntu image versions
-- 🔧 Cloud-init support for instance customization
+- 📊 Query existing instances, list all instances, and list host networks (`data.multipass_networks`)
+- ⚙️ Configure CPU, memory, disk, and Ubuntu image versions (in-place CPU/memory resize and disk expansion)
+- 🔧 Cloud-init support via file/URL (`cloud_init`) or inline YAML stdin (`cloud_init_content`)
+- 💾 Volume mounting (`mounts`) with in-place add/modify/remove and unmount drift detection
+- 🌐 Network configuration (`networks` and `bridged`)
+- 🔋 Power state management (`desired_state`: `Running`, `Stopped`, `Suspended`)
 - 📋 Import existing instances into OpenTofu state
-- 🧪 Comprehensive testing suite
+- 🧪 Mocked unit tests and `TF_ACC=1` acceptance test suite
 
 🔄 **Future Enhancements** (see [Roadmap](#roadmap))
-- Network configuration and port forwarding
-- Volume mounting support
+- Port forwarding management
 - Snapshot management
-- Multi-platform binary releases
+- Exec operations for running commands
 
 ## Installation
 
@@ -54,7 +56,18 @@ cd terraform-provider-multipass
 make install-local
 ```
 
-This installs the provider to `~/.opentofu/plugins/` for local development.
+This installs the provider binary (`terraform-provider-multipass`) to `~/.terraform.d/plugins/registry.opentofu.org/sh05/multipass/0.1.0/<os>_<arch>/`, which OpenTofu automatically discovers as a local filesystem mirror.
+
+For active development without reinstalling on every change, you can also configure `dev_overrides` in `~/.tofurc`:
+
+```hcl
+provider_installation {
+  dev_overrides {
+    "registry.opentofu.org/sh05/multipass" = "/path/to/repo"
+  }
+  direct {}
+}
+```
 
 ## Usage
 
@@ -142,12 +155,17 @@ runcmd:
 Manages a Multipass Ubuntu instance.
 
 **Arguments:**
-- `name` (Required) - Instance name
-- `image` (Optional) - Ubuntu image (default: latest LTS)
-- `cpu` (Optional) - Number of CPUs
-- `memory` (Optional) - Memory allocation (e.g., "1G", "512M")
-- `disk` (Optional) - Disk space (e.g., "5G", "10G")
-- `cloud_init` (Optional) - Path to cloud-init configuration file
+- `name` (Required) - Instance name (1-63 chars, starts with a letter, ends with alphanumeric, letters/digits/hyphens only)
+- `image` (Optional) - Ubuntu image (e.g., "22.04", "24.04"; defaults to latest LTS via Multipass)
+- `cpu` (Optional) - Number of CPUs (positive integer, minimum: 1; updated in place, stops/restores VM if needed)
+- `memory` (Optional) - Memory allocation (e.g., "1G", "512M", "1.5G"; minimum: 512M; updated in place, stops/restores VM if needed)
+- `disk` (Optional) - Disk space (e.g., "5G", "10G"; minimum: 1G; expansions applied in place, shrinking replaces VM)
+- `cloud_init` (Optional) - Path or URL to cloud-init configuration file (conflicts with `cloud_init_content`)
+- `cloud_init_content` (Optional) - Inline cloud-init user-data YAML passed via `--cloud-init -` stdin (conflicts with `cloud_init`)
+- `bridged` (Optional) - Attach instance to the configured bridged network (`--bridged`)
+- `networks` (Optional) - List of additional network interfaces (`name`, optional `mode`: `auto`/`manual`, optional `mac`)
+- `mounts` (Optional) - Set of host directory mounts (`source`, `target`, optional `type`: `classic`/`native`, optional `uid_map`, `gid_map`), managed in place
+- `desired_state` (Optional) - Desired power state (`Running`, `Stopped`, or `Suspended`)
 - `timeouts` (Optional) - Timeout configuration block
   - `create` (Optional) - Timeout for instance creation (default: 15 minutes)
   - `read` (Optional) - Timeout for instance reads (default: 5 minutes)
@@ -157,6 +175,8 @@ Manages a Multipass Ubuntu instance.
 **Attributes:**
 - `id` - Instance identifier (same as name)
 - `state` - Current instance state
+- `release` - Ubuntu release running on the instance
+- `image_hash` - Hash of the image used to launch the instance
 - `ipv4` - List of IPv4 addresses assigned to the instance
 
 ### Data Sources
@@ -172,12 +192,20 @@ Queries information about Multipass instances.
 - `instance` - Single instance information (when `name` is provided)
 - `instances` - List of all instances (when `name` is not provided)
 
+#### `multipass_networks`
+
+Lists host network devices available for Multipass instances (`multipass networks`).
+
+**Attributes:**
+- `id` - Static identifier (`"networks"`)
+- `networks` - List of host network devices (`name`, `type`, `description`)
+
 ## Development
 
 ### Prerequisites
 
 - Go 1.23 or later
-- Terraform 1.0 or later
+- OpenTofu 1.6+ (or Terraform 1.0+)
 - Multipass installed and accessible in PATH
 
 ### Building
@@ -227,18 +255,21 @@ The provider is built using the modern [Terraform Plugin Framework](https://deve
 
 ## Roadmap
 
-### Version 0.2.0 (Next Release)
-- [ ] Network configuration support
-- [ ] Port forwarding management
-- [ ] Volume mounting (`multipass mount` integration)
-- [ ] Better error handling and validation
-- [ ] CI/CD pipeline for automated releases
+### Version 0.1.0 (Current)
+- [x] Instance CRUD, Import, and `timeouts` block
+- [x] `multipass_instance` and `multipass_networks` data sources
+- [x] Schema validators matching Multipass CLI constraints
+- [x] Inline `cloud_init_content` (`--cloud-init -` stdin)
+- [x] Volume mounting (`mounts`) with in-place updates and drift detection
+- [x] Network configuration (`networks`, `bridged`)
+- [x] Power state management (`desired_state`) and in-place CPU/memory/disk resizing
+- [x] Mocked unit tests, `TF_ACC=1` isolation, GitHub Actions CI & GoReleaser v2 release workflow
 
-### Version 0.3.0
+### Version 0.2.0
+- [ ] Port forwarding management
 - [ ] Snapshot management (`multipass snapshot` commands)
-- [ ] Instance lifecycle operations (start, stop, suspend, restart)
 - [ ] Exec operations for running commands
-- [ ] Multi-platform binary releases (Linux, macOS, Windows)
+- [ ] Expanded acceptance test coverage
 
 ### Version 1.0.0
 - [ ] Production readiness
@@ -260,15 +291,22 @@ The provider is built using the modern [Terraform Plugin Framework](https://deve
 
 ### Release Process
 
-This project uses [GoReleaser](https://goreleaser.com/) for automated releases:
+This project uses [GoReleaser](https://goreleaser.com/) v2 and GitHub Actions (`.github/workflows/release.yml`) for automated releases:
+
+1. Configure the following GitHub Actions Secrets:
+   - `GPG_PRIVATE_KEY` - ASCII-armored private GPG key used to sign checksums
+   - `PASSPHRASE` - Passphrase for the GPG private key
+   - `GPG_FINGERPRINT` - Optional explicit signing key fingerprint (falls back to the imported key fingerprint)
+2. Create and push a version tag:
 
 ```bash
-# Create a new tag
 git tag v0.1.0
 git push origin v0.1.0
-
-# GoReleaser will automatically create a release with binaries
 ```
+
+GoReleaser builds multi-platform archives named `terraform-provider-multipass_<version>_<os>_<arch>.zip`, includes `terraform-registry-manifest.json` (Protocol v6.0), and creates a draft release with signed checksums.
+
+> **Note for OpenTofu Registry submission:** Submit the GPG public key and repository (`sh05/terraform-provider-multipass`) using the GitHub Issue Form UI in `opentofu/registry`.
 
 ## License
 

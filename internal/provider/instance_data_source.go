@@ -7,6 +7,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/sh05/terraform-provider-multipass/internal/common"
@@ -57,6 +58,9 @@ func (d *InstanceDataSource) Schema(ctx context.Context, req datasource.SchemaRe
 			"name": schema.StringAttribute{
 				MarkdownDescription: "Name of the instance to retrieve. If not specified, all instances will be returned.",
 				Optional:            true,
+				Validators: []validator.String{
+					instanceNameValidator{},
+				},
 			},
 			"instance": schema.SingleNestedAttribute{
 				MarkdownDescription: "Instance details (when querying by name)",
@@ -153,7 +157,7 @@ func (d *InstanceDataSource) Read(ctx context.Context, req datasource.ReadReques
 		instanceName := data.Name.ValueString()
 		tflog.Trace(ctx, "reading multipass instance", map[string]interface{}{"name": instanceName})
 
-		instance, err := d.client.GetInstance(instanceName)
+		instance, err := d.client.GetInstance(ctx, instanceName)
 		if err != nil {
 			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read instance, got error: %s", err))
 			return
@@ -162,12 +166,13 @@ func (d *InstanceDataSource) Read(ctx context.Context, req datasource.ReadReques
 		// Convert to data model
 		instanceData := d.convertToDataModel(instance)
 		data.Instance = &instanceData
+		data.Instances = nil
 		data.Id = types.StringValue(instanceName)
 	} else {
 		// List all instances
 		tflog.Trace(ctx, "listing all multipass instances")
 
-		instances, err := d.client.ListInstances()
+		instances, err := d.client.ListInstances(ctx)
 		if err != nil {
 			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to list instances, got error: %s", err))
 			return
@@ -179,6 +184,7 @@ func (d *InstanceDataSource) Read(ctx context.Context, req datasource.ReadReques
 			instanceDataList[i] = d.convertToDataModel(&instance)
 		}
 
+		data.Instance = nil
 		data.Instances = instanceDataList
 		data.Id = types.StringValue("all-instances")
 	}
