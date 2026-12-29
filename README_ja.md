@@ -306,7 +306,7 @@ git push origin v0.1.0
 
 GoReleaser が `terraform-provider-multipass_<version>_<os>_<arch>.zip`、`terraform-registry-manifest.json`（Protocol v6.0）、および署名付きチェックサムを含むドラフトリリースを作成します。
 
-> **OpenTofu Registry 公開時の注意:** OpenTofu Registry は `{owner}/terraform-provider-{name}` 形式のパブリック GitHub リポジトリ名を要求します（現在は `sh05/opentofu-provider-multipass`）。`opentofu/registry` へ登録申請する前にリポジトリ名を変更してください。
+> **OpenTofu Registry 公開時の注意:** `opentofu/registry` の GitHub Issue フォーム UI から GPG 公開鍵とリポジトリ（`sh05/terraform-provider-multipass`）を申請してください。
 
 ## ライセンス
 

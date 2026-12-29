@@ -61,7 +61,7 @@ release:
   header: |
     ## What's Changed
 
-    See the [CHANGELOG](https://github.com/sh05/opentofu-provider-multipass/blob/main/CHANGELOG.md) for more details.
+    See the [CHANGELOG](https://github.com/sh05/terraform-provider-multipass/blob/main/CHANGELOG.md) for more details.
 
 changelog:
   use: github

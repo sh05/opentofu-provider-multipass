@@ -27,5 +27,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `Optional` vs `Computed` unknown-value crashes, empty `ipv4` list handling, `timeouts` block syntax, `Update` unknown state handling, and `ImportState` attribute restoration
 - Removed accidentally committed arm64 binary and aligned OpenTofu plugin binary/archive/mirror naming (`terraform-provider-multipass` and `~/.terraform.d/plugins/...`)
 
-[Unreleased]: https://github.com/sh05/opentofu-provider-multipass/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/sh05/opentofu-provider-multipass/releases/tag/v0.1.0
+[Unreleased]: https://github.com/sh05/terraform-provider-multipass/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/sh05/terraform-provider-multipass/releases/tag/v0.1.0

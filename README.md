@@ -306,7 +306,7 @@ git push origin v0.1.0
 
 GoReleaser builds multi-platform archives named `terraform-provider-multipass_<version>_<os>_<arch>.zip`, includes `terraform-registry-manifest.json` (Protocol v6.0), and creates a draft release with signed checksums.
 
-> **Note for OpenTofu Registry submission:** The OpenTofu Registry requires public GitHub repositories to follow the `{owner}/terraform-provider-{name}` naming pattern (currently this repository is hosted as `sh05/opentofu-provider-multipass`). Rename the repository accordingly before submitting to `opentofu/registry`.
+> **Note for OpenTofu Registry submission:** Submit the GPG public key and repository (`sh05/terraform-provider-multipass`) using the GitHub Issue Form UI in `opentofu/registry`.
 
 ## License
 
