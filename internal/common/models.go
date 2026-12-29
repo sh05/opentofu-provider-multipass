@@ -118,19 +118,35 @@ type MemoryInfo struct {
 	Total FlexInt64 `json:"total,omitempty"`
 }
 
+// MountInfo represents a mount entry returned by multipass info.
+type MountInfo struct {
+	SourcePath  string   `json:"source_path"`
+	UIDMappings []string `json:"uid_mappings,omitempty"`
+	GIDMappings []string `json:"gid_mappings,omitempty"`
+}
+
+// MountOptions represents options for mounting a host directory into an instance.
+type MountOptions struct {
+	Source  string
+	Target  string
+	Type    string   // "classic" or "native" (optional)
+	UIDMaps []string // "<host>:<instance>"
+	GIDMaps []string // "<host>:<instance>"
+}
+
 // MultipassInstance represents a Multipass VM instance.
 type MultipassInstance struct {
-	Name         string                 `json:"name"`
-	State        string                 `json:"state"`
-	IPv4         []string               `json:"ipv4,omitempty"`
-	Release      string                 `json:"release,omitempty"`
-	ImageRelease string                 `json:"image_release,omitempty"`
-	ImageHash    string                 `json:"image_hash,omitempty"`
-	CPUCount     FlexString             `json:"cpu_count,omitempty"`
-	Load         []float64              `json:"load,omitempty"`
-	Disks        DisksMap               `json:"disks,omitempty"`
-	Memory       *MemoryInfo            `json:"memory,omitempty"`
-	Mounts       map[string]interface{} `json:"mounts,omitempty"`
+	Name         string               `json:"name"`
+	State        string               `json:"state"`
+	IPv4         []string             `json:"ipv4,omitempty"`
+	Release      string               `json:"release,omitempty"`
+	ImageRelease string               `json:"image_release,omitempty"`
+	ImageHash    string               `json:"image_hash,omitempty"`
+	CPUCount     FlexString           `json:"cpu_count,omitempty"`
+	Load         []float64            `json:"load,omitempty"`
+	Disks        DisksMap             `json:"disks,omitempty"`
+	Memory       *MemoryInfo          `json:"memory,omitempty"`
+	Mounts       map[string]MountInfo `json:"mounts,omitempty"`
 }
 
 // MultipassInstanceList represents the list response from multipass list.

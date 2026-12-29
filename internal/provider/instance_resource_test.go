@@ -25,7 +25,7 @@ func TestAccInstanceResource(t *testing.T) {
 				ResourceName:            "multipass_instance.test",
 				ImportState:             true,
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"image", "cpu", "memory", "disk", "cloud_init", "cloud_init_content"},
+				ImportStateVerifyIgnore: []string{"image", "cpu", "memory", "disk", "cloud_init", "cloud_init_content", "mounts"},
 			},
 			{
 				Config: testAccInstanceResourceConfigUpdated("test-instance-updated"),

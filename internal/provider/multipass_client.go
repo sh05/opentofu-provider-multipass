@@ -309,3 +309,49 @@ func (c *MultipassClient) RestartInstance(ctx context.Context, name string) erro
 
 	return nil
 }
+
+// MountInstance mounts a local directory into a Multipass instance.
+func (c *MultipassClient) MountInstance(ctx context.Context, instanceName string, opts common.MountOptions) error {
+	args := []string{"mount"}
+
+	if opts.Type != "" {
+		args = append(args, "--type", opts.Type)
+	}
+	for _, u := range opts.UIDMaps {
+		args = append(args, "--uid-map", u)
+	}
+	for _, g := range opts.GIDMaps {
+		args = append(args, "--gid-map", g)
+	}
+
+	args = append(args, opts.Source, fmt.Sprintf("%s:%s", instanceName, opts.Target))
+
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
+	if err != nil {
+		return fmt.Errorf("failed to mount %s at %s:%s: %w, output: %s", opts.Source, instanceName, opts.Target, err, formatCommandOutput(stdout, stderr))
+	}
+
+	return nil
+}
+
+// UnmountInstance unmounts a directory from a Multipass instance.
+func (c *MultipassClient) UnmountInstance(ctx context.Context, instanceName, target string) error {
+	args := []string{"umount", fmt.Sprintf("%s:%s", instanceName, target)}
+
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
+	if err != nil {
+		return fmt.Errorf("failed to unmount %s:%s: %w, output: %s", instanceName, target, err, formatCommandOutput(stdout, stderr))
+	}
+
+	return nil
+}

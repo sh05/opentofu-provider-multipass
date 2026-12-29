@@ -37,18 +37,19 @@ func makeInstanceResourceValue(t *testing.T, ctx context.Context, schemaResp res
 	}
 
 	attrVals := map[string]tftypes.Value{
-		"id":         tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
-		"name":       tftypes.NewValue(tftypes.String, nil),
-		"image":      tftypes.NewValue(tftypes.String, nil),
-		"cpu":        tftypes.NewValue(tftypes.String, nil),
-		"memory":     tftypes.NewValue(tftypes.String, nil),
+		"id":                 tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+		"name":               tftypes.NewValue(tftypes.String, nil),
+		"image":              tftypes.NewValue(tftypes.String, nil),
+		"cpu":                tftypes.NewValue(tftypes.String, nil),
+		"memory":             tftypes.NewValue(tftypes.String, nil),
 		"disk":               tftypes.NewValue(tftypes.String, nil),
 		"cloud_init":         tftypes.NewValue(tftypes.String, nil),
 		"cloud_init_content": tftypes.NewValue(tftypes.String, nil),
+		"mounts":             tftypes.NewValue(objType.AttributeTypes["mounts"], nil),
 		"state":              tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
-		"release":    tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
-		"image_hash": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
-		"ipv4":       tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, tftypes.UnknownValue),
+		"release":            tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+		"image_hash":         tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+		"ipv4":               tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, tftypes.UnknownValue),
 		"timeouts": tftypes.NewValue(timeoutsObjType, map[string]tftypes.Value{
 			"create": tftypes.NewValue(tftypes.String, nil),
 			"read":   tftypes.NewValue(tftypes.String, nil),
@@ -222,6 +223,205 @@ func TestInstanceResourceCloudInitContent(t *testing.T) {
 		r.ValidateConfig(ctx, resource.ValidateConfigRequest{Config: tfsdk.Config{Raw: cfgVal, Schema: schemaResp.Schema}}, &resp)
 		if !resp.Diagnostics.HasError() {
 			t.Fatal("expected error diagnostic when both cloud_init and cloud_init_content are set")
+		}
+	})
+}
+
+func makeMountsSetValue(t *testing.T, ctx context.Context, schemaResp resource.SchemaResponse, entries []map[string]tftypes.Value) tftypes.Value {
+	t.Helper()
+	objType := schemaResp.Schema.Type().TerraformType(ctx).(tftypes.Object)
+	setType := objType.AttributeTypes["mounts"].(tftypes.Set)
+	elemType := setType.ElementType.(tftypes.Object)
+
+	elems := make([]tftypes.Value, 0, len(entries))
+	for _, entry := range entries {
+		vals := map[string]tftypes.Value{
+			"source":  tftypes.NewValue(tftypes.String, nil),
+			"target":  tftypes.NewValue(tftypes.String, nil),
+			"type":    tftypes.NewValue(tftypes.String, nil),
+			"uid_map": tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, nil),
+			"gid_map": tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, nil),
+		}
+		for k, v := range entry {
+			vals[k] = v
+		}
+		elems = append(elems, tftypes.NewValue(elemType, vals))
+	}
+	return tftypes.NewValue(setType, elems)
+}
+
+func TestInstanceResourceMounts(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("create mounts sorted by target", func(t *testing.T) {
+		var calls [][]string
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			calls = append(calls, args)
+			if args[0] == "info" {
+				return []byte(`{"info":{"mnt-vm":{"state":"Running","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[],"mounts":{"/a":{"source_path":"/src/a"},"/b":{"source_path":"/src/b"}}}}}`), nil, nil
+			}
+			return nil, nil, nil
+		})
+
+		mountsVal := makeMountsSetValue(t, ctx, schemaResp, []map[string]tftypes.Value{
+			{"source": tftypes.NewValue(tftypes.String, "/src/b"), "target": tftypes.NewValue(tftypes.String, "/b")},
+			{"source": tftypes.NewValue(tftypes.String, "/src/a"), "target": tftypes.NewValue(tftypes.String, "/a"), "type": tftypes.NewValue(tftypes.String, "classic")},
+		})
+		planVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"name":   tftypes.NewValue(tftypes.String, "mnt-vm"),
+			"mounts": mountsVal,
+		})
+
+		resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+		r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Raw: planVal, Schema: schemaResp.Schema}}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		}
+		if len(calls) != 4 {
+			t.Fatalf("expected 4 calls (launch, 2 mounts, info), got %d: %v", len(calls), calls)
+		}
+		if !reflect.DeepEqual(calls[1], []string{"mount", "--type", "classic", "/src/a", "mnt-vm:/a"}) {
+			t.Errorf("calls[1] = %v", calls[1])
+		}
+		if !reflect.DeepEqual(calls[2], []string{"mount", "/src/b", "mnt-vm:/b"}) {
+			t.Errorf("calls[2] = %v", calls[2])
+		}
+	})
+
+	t.Run("read detects external unmount drift", func(t *testing.T) {
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
+			return []byte(`{"info":{"mnt-vm":{"state":"Running","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[],"mounts":{"/keep":{"source_path":"/src/keep","uid_mappings":["501:default"]}}}}}`), nil, nil
+		})
+
+		priorMounts := makeMountsSetValue(t, ctx, schemaResp, []map[string]tftypes.Value{
+			{"source": tftypes.NewValue(tftypes.String, "/src/keep"), "target": tftypes.NewValue(tftypes.String, "/keep")},
+			{"source": tftypes.NewValue(tftypes.String, "/src/gone"), "target": tftypes.NewValue(tftypes.String, "/gone")},
+		})
+		priorVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"id":         tftypes.NewValue(tftypes.String, "mnt-vm"),
+			"name":       tftypes.NewValue(tftypes.String, "mnt-vm"),
+			"state":      tftypes.NewValue(tftypes.String, "Running"),
+			"release":    tftypes.NewValue(tftypes.String, "Ubuntu 24.04 LTS"),
+			"image_hash": tftypes.NewValue(tftypes.String, "h1"),
+			"ipv4":       tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{}),
+			"mounts":     priorMounts,
+		})
+
+		resp := &resource.ReadResponse{State: tfsdk.State{Raw: priorVal, Schema: schemaResp.Schema}}
+		r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Raw: priorVal, Schema: schemaResp.Schema}}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		}
+
+		var got InstanceResourceModel
+		if diags := resp.State.Get(ctx, &got); diags.HasError() {
+			t.Fatalf("decode error: %v", diags.Errors())
+		}
+		mounts, diags := decodeMounts(ctx, got.Mounts)
+		if diags.HasError() || len(mounts) != 1 || mounts[0].Target.ValueString() != "/keep" {
+			t.Fatalf("expected only /keep to remain, got %+v (diags=%v)", mounts, diags.Errors())
+		}
+	})
+
+	t.Run("update reconciles mount add modify remove in place", func(t *testing.T) {
+		var calls [][]string
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			calls = append(calls, args)
+			if args[0] == "info" {
+				return []byte(`{"info":{"mnt-vm":{"state":"Running","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[]}}}`), nil, nil
+			}
+			return nil, nil, nil
+		})
+
+		priorMounts := makeMountsSetValue(t, ctx, schemaResp, []map[string]tftypes.Value{
+			{"source": tftypes.NewValue(tftypes.String, "/src/keep"), "target": tftypes.NewValue(tftypes.String, "/keep")},
+			{"source": tftypes.NewValue(tftypes.String, "/src/old"), "target": tftypes.NewValue(tftypes.String, "/mod")},
+			{"source": tftypes.NewValue(tftypes.String, "/src/rm"), "target": tftypes.NewValue(tftypes.String, "/rm")},
+		})
+		planMounts := makeMountsSetValue(t, ctx, schemaResp, []map[string]tftypes.Value{
+			{"source": tftypes.NewValue(tftypes.String, "/src/keep"), "target": tftypes.NewValue(tftypes.String, "/keep")},
+			{"source": tftypes.NewValue(tftypes.String, "/src/new"), "target": tftypes.NewValue(tftypes.String, "/mod")},
+			{"source": tftypes.NewValue(tftypes.String, "/src/add"), "target": tftypes.NewValue(tftypes.String, "/add")},
+		})
+
+		priorVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"id":         tftypes.NewValue(tftypes.String, "mnt-vm"),
+			"name":       tftypes.NewValue(tftypes.String, "mnt-vm"),
+			"state":      tftypes.NewValue(tftypes.String, "Running"),
+			"release":    tftypes.NewValue(tftypes.String, "Ubuntu 24.04 LTS"),
+			"image_hash": tftypes.NewValue(tftypes.String, "h1"),
+			"ipv4":       tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{}),
+			"mounts":     priorMounts,
+		})
+		planVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"name":   tftypes.NewValue(tftypes.String, "mnt-vm"),
+			"mounts": planMounts,
+		})
+
+		resp := &resource.UpdateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+		r.Update(ctx, resource.UpdateRequest{
+			State: tfsdk.State{Raw: priorVal, Schema: schemaResp.Schema},
+			Plan:  tfsdk.Plan{Raw: planVal, Schema: schemaResp.Schema},
+		}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		}
+
+		// Expect: umount /mod, umount /rm, mount /add, mount /mod, info
+		want := [][]string{
+			{"umount", "mnt-vm:/mod"},
+			{"umount", "mnt-vm:/rm"},
+			{"mount", "/src/add", "mnt-vm:/add"},
+			{"mount", "/src/new", "mnt-vm:/mod"},
+			{"info", "mnt-vm", "--format", "json"},
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %v, want %v", calls, want)
+		}
+	})
+
+	t.Run("validate config rejects duplicate target and invalid uid_map", func(t *testing.T) {
+		r, schemaResp := newInstanceResourceWithRunner(t, nil)
+
+		dupMounts := makeMountsSetValue(t, ctx, schemaResp, []map[string]tftypes.Value{
+			{"source": tftypes.NewValue(tftypes.String, "/a"), "target": tftypes.NewValue(tftypes.String, "/same")},
+			{"source": tftypes.NewValue(tftypes.String, "/b"), "target": tftypes.NewValue(tftypes.String, "/same")},
+		})
+		var resp1 resource.ValidateConfigResponse
+		r.ValidateConfig(ctx, resource.ValidateConfigRequest{
+			Config: tfsdk.Config{
+				Raw: makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+					"name":   tftypes.NewValue(tftypes.String, "mnt-vm"),
+					"mounts": dupMounts,
+				}),
+				Schema: schemaResp.Schema,
+			},
+		}, &resp1)
+		if !resp1.Diagnostics.HasError() {
+			t.Fatal("expected error for duplicate mount target")
+		}
+
+		badMapMounts := makeMountsSetValue(t, ctx, schemaResp, []map[string]tftypes.Value{
+			{
+				"source": tftypes.NewValue(tftypes.String, "/a"),
+				"target": tftypes.NewValue(tftypes.String, "/mnt/a"),
+				"uid_map": tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{
+					tftypes.NewValue(tftypes.String, "abc:1000"),
+				}),
+			},
+		})
+		var resp2 resource.ValidateConfigResponse
+		r.ValidateConfig(ctx, resource.ValidateConfigRequest{
+			Config: tfsdk.Config{
+				Raw: makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+					"name":   tftypes.NewValue(tftypes.String, "mnt-vm"),
+					"mounts": badMapMounts,
+				}),
+				Schema: schemaResp.Schema,
+			},
+		}, &resp2)
+		if !resp2.Diagnostics.HasError() {
+			t.Fatal("expected error for invalid uid_map entry")
 		}
 	})
 }

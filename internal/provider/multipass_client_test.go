@@ -282,7 +282,13 @@ func TestMultipassClientGetInstance(t *testing.T) {
 					"disks": [{"sda1": {"used": 2402924032, "total": 5120138752}}],
 					"memory": {"usage": 178364416, "total": 996544512},
 					"ipv4": ["10.97.0.76"],
-					"mounts": null
+					"mounts": {
+						"/mnt/work": {
+							"source_path": "/Users/me/work",
+							"uid_mappings": ["501:default"],
+							"gid_mappings": ["20:default"]
+						}
+					}
 				}
 			}
 		}`
@@ -308,6 +314,10 @@ func TestMultipassClientGetInstance(t *testing.T) {
 		}
 		if inst.Memory == nil || inst.Memory.Usage != 178364416 {
 			t.Errorf("unexpected Memory: %+v", inst.Memory)
+		}
+		m, ok := inst.Mounts["/mnt/work"]
+		if !ok || m.SourcePath != "/Users/me/work" || len(m.UIDMappings) != 1 || m.UIDMappings[0] != "501:default" {
+			t.Errorf("unexpected Mounts: %+v", inst.Mounts)
 		}
 	})
 
@@ -507,6 +517,57 @@ func TestMultipassClientLifecycleCommands(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMultipassClientMountAndUnmount(t *testing.T) {
+	t.Run("mount with options", func(t *testing.T) {
+		var gotArgs []string
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			gotArgs = args
+			return nil, nil, nil
+		})
+
+		err := client.MountInstance(context.Background(), "dev-vm", common.MountOptions{
+			Source:  "/host/src",
+			Target:  "/guest/dst",
+			Type:    "native",
+			UIDMaps: []string{"501:1000"},
+			GIDMaps: []string{"20:1000"},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		want := []string{"mount", "--type", "native", "--uid-map", "501:1000", "--gid-map", "20:1000", "/host/src", "dev-vm:/guest/dst"}
+		if !reflect.DeepEqual(gotArgs, want) {
+			t.Fatalf("args = %v, want %v", gotArgs, want)
+		}
+	})
+
+	t.Run("mount error includes stderr", func(t *testing.T) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
+			return nil, []byte("mount failed: permission denied"), errors.New("exit status 2")
+		})
+		err := client.MountInstance(context.Background(), "dev-vm", common.MountOptions{Source: "/a", Target: "/b"})
+		if err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Fatalf("expected stderr in error, got: %v", err)
+		}
+	})
+
+	t.Run("unmount uses umount command", func(t *testing.T) {
+		var gotArgs []string
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			gotArgs = args
+			return nil, nil, nil
+		})
+		if err := client.UnmountInstance(context.Background(), "dev-vm", "/guest/dst"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := []string{"umount", "dev-vm:/guest/dst"}
+		if !reflect.DeepEqual(gotArgs, want) {
+			t.Fatalf("args = %v, want %v", gotArgs, want)
+		}
+	})
 }
 
 func TestMultipassClientContextPropagation(t *testing.T) {

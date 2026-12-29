@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -33,21 +36,31 @@ type InstanceResource struct {
 	client *MultipassClient
 }
 
+// MountModel describes a host-to-guest directory mount configuration.
+type MountModel struct {
+	Source types.String `tfsdk:"source"`
+	Target types.String `tfsdk:"target"`
+	Type   types.String `tfsdk:"type"`
+	UIDMap types.List   `tfsdk:"uid_map"`
+	GIDMap types.List   `tfsdk:"gid_map"`
+}
+
 // InstanceResourceModel describes the resource data model.
 type InstanceResourceModel struct {
-	Id        types.String   `tfsdk:"id"`
-	Name      types.String   `tfsdk:"name"`
-	Image     types.String   `tfsdk:"image"`
-	CPU       types.String   `tfsdk:"cpu"`
-	Memory    types.String   `tfsdk:"memory"`
+	Id               types.String   `tfsdk:"id"`
+	Name             types.String   `tfsdk:"name"`
+	Image            types.String   `tfsdk:"image"`
+	CPU              types.String   `tfsdk:"cpu"`
+	Memory           types.String   `tfsdk:"memory"`
 	Disk             types.String   `tfsdk:"disk"`
 	CloudInit        types.String   `tfsdk:"cloud_init"`
 	CloudInitContent types.String   `tfsdk:"cloud_init_content"`
+	Mounts           types.Set      `tfsdk:"mounts"`
 	State            types.String   `tfsdk:"state"`
-	Release   types.String   `tfsdk:"release"`
-	ImageHash types.String   `tfsdk:"image_hash"`
-	IPv4      types.List     `tfsdk:"ipv4"`
-	Timeouts  timeouts.Value `tfsdk:"timeouts"`
+	Release          types.String   `tfsdk:"release"`
+	ImageHash        types.String   `tfsdk:"image_hash"`
+	IPv4             types.List     `tfsdk:"ipv4"`
+	Timeouts         timeouts.Value `tfsdk:"timeouts"`
 }
 
 func (r *InstanceResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -133,6 +146,45 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 					cloudInitContentValidator{},
 				},
 			},
+			"mounts": schema.SetNestedAttribute{
+				MarkdownDescription: "Host directories to mount inside the instance. Managed in place via `multipass mount` and `multipass umount`.",
+				Optional:            true,
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"source": schema.StringAttribute{
+							MarkdownDescription: "Host directory path to mount.",
+							Required:            true,
+							Validators: []validator.String{
+								nonEmptyPathValidator{fieldName: "Mount Source"},
+							},
+						},
+						"target": schema.StringAttribute{
+							MarkdownDescription: "Target mount path inside the instance.",
+							Required:            true,
+							Validators: []validator.String{
+								nonEmptyPathValidator{fieldName: "Mount Target"},
+							},
+						},
+						"type": schema.StringAttribute{
+							MarkdownDescription: "Mount type: `classic` or `native`.",
+							Optional:            true,
+							Validators: []validator.String{
+								oneOfValidator{allowed: []string{"classic", "native"}, fieldName: "Mount Type"},
+							},
+						},
+						"uid_map": schema.ListAttribute{
+							MarkdownDescription: "List of UID mappings in `<host>:<instance>` format.",
+							Optional:            true,
+							ElementType:         types.StringType,
+						},
+						"gid_map": schema.ListAttribute{
+							MarkdownDescription: "List of GID mappings in `<host>:<instance>` format.",
+							Optional:            true,
+							ElementType:         types.StringType,
+						},
+					},
+				},
+			},
 			"state": schema.StringAttribute{
 				MarkdownDescription: "Current state of the instance",
 				Computed:            true,
@@ -202,6 +254,31 @@ func (r *InstanceResource) ValidateConfig(ctx context.Context, req resource.Vali
 			"`cloud_init` and `cloud_init_content` cannot both be specified. Set only one.",
 		)
 	}
+
+	if !data.Mounts.IsNull() && !data.Mounts.IsUnknown() {
+		mounts, diags := decodeMounts(ctx, data.Mounts)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+
+		seenTargets := make(map[string]struct{}, len(mounts))
+		for _, m := range mounts {
+			if !m.Target.IsNull() && !m.Target.IsUnknown() {
+				target := m.Target.ValueString()
+				if _, exists := seenTargets[target]; exists {
+					resp.Diagnostics.AddAttributeError(
+						path.Root("mounts"),
+						"Duplicate Mount Target",
+						fmt.Sprintf("Mount target %q is specified more than once.", target),
+					)
+				}
+				seenTargets[target] = struct{}{}
+			}
+			resp.Diagnostics.Append(validateIDMapList(ctx, m.UIDMap, "uid_map")...)
+			resp.Diagnostics.Append(validateIDMapList(ctx, m.GIDMap, "gid_map")...)
+		}
+	}
 }
 
 func (r *InstanceResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -225,10 +302,10 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	defer cancel()
 
 	opts := &common.LaunchOptions{
-		Name:      data.Name.ValueString(),
-		Image:     data.Image.ValueString(),
-		CPU:       data.CPU.ValueString(),
-		Memory:    data.Memory.ValueString(),
+		Name:             data.Name.ValueString(),
+		Image:            data.Image.ValueString(),
+		CPU:              data.CPU.ValueString(),
+		Memory:           data.Memory.ValueString(),
 		Disk:             data.Disk.ValueString(),
 		CloudInit:        data.CloudInit.ValueString(),
 		CloudInitContent: data.CloudInitContent.ValueString(),
@@ -243,6 +320,13 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	}
 
 	data.Id = data.Name
+
+	if !data.Mounts.IsNull() && !data.Mounts.IsUnknown() {
+		resp.Diagnostics.Append(r.reconcileMounts(ctx, data.Name.ValueString(), types.SetNull(data.Mounts.ElementType(ctx)), data.Mounts)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
 
 	instance, err := r.client.GetInstance(ctx, data.Name.ValueString())
 	if err != nil {
@@ -288,6 +372,28 @@ func (r *InstanceResource) Read(ctx context.Context, req resource.ReadRequest, r
 	data.Id = data.Name
 	r.updateModelFromInstance(&data, instance)
 
+	if !data.Mounts.IsNull() && !data.Mounts.IsUnknown() {
+		mounts, diags := decodeMounts(ctx, data.Mounts)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+
+		kept := make([]MountModel, 0, len(mounts))
+		for _, m := range mounts {
+			if info, ok := instance.Mounts[m.Target.ValueString()]; ok && info.SourcePath == m.Source.ValueString() {
+				kept = append(kept, m)
+			}
+		}
+
+		updatedSet, setDiags := types.SetValueFrom(ctx, data.Mounts.ElementType(ctx), kept)
+		resp.Diagnostics.Append(setDiags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		data.Mounts = updatedSet
+	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -315,6 +421,11 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 	// timeouts-only changes), refresh computed attributes from Multipass so no
 	// unknown values are written to state.
 	data.Id = state.Id
+
+	resp.Diagnostics.Append(r.reconcileMounts(ctx, data.Name.ValueString(), state.Mounts, data.Mounts)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	instance, err := r.client.GetInstance(ctx, data.Name.ValueString())
 	if err != nil {
@@ -387,4 +498,129 @@ func (r *InstanceResource) updateModelFromInstance(data *InstanceResourceModel, 
 		ipv4Values[i] = types.StringValue(ip)
 	}
 	data.IPv4 = types.ListValueMust(types.StringType, ipv4Values)
+}
+
+func decodeMounts(ctx context.Context, set types.Set) ([]MountModel, diag.Diagnostics) {
+	if set.IsNull() || set.IsUnknown() {
+		return nil, nil
+	}
+	var mounts []MountModel
+	diags := set.ElementsAs(ctx, &mounts, false)
+	return mounts, diags
+}
+
+func decodeStringList(ctx context.Context, list types.List) ([]string, diag.Diagnostics) {
+	if list.IsNull() || list.IsUnknown() {
+		return nil, nil
+	}
+	var out []string
+	diags := list.ElementsAs(ctx, &out, false)
+	return out, diags
+}
+
+func validateIDMapList(ctx context.Context, list types.List, attrName string) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if list.IsNull() || list.IsUnknown() {
+		return diags
+	}
+	vals, elemDiags := decodeStringList(ctx, list)
+	diags.Append(elemDiags...)
+	if diags.HasError() {
+		return diags
+	}
+	for _, entry := range vals {
+		if !idMapRegexp.MatchString(entry) {
+			diags.AddAttributeError(
+				path.Root("mounts"),
+				fmt.Sprintf("Invalid %s Entry", attrName),
+				fmt.Sprintf("%s entry %q must be in '<host>:<instance>' numeric format (e.g. '1000:1000').", attrName, entry),
+			)
+		}
+	}
+	return diags
+}
+
+func mountModelsEqual(ctx context.Context, a, b MountModel) bool {
+	if !a.Source.Equal(b.Source) || !a.Target.Equal(b.Target) || !a.Type.Equal(b.Type) {
+		return false
+	}
+	aUID, _ := decodeStringList(ctx, a.UIDMap)
+	bUID, _ := decodeStringList(ctx, b.UIDMap)
+	if !slices.Equal(aUID, bUID) {
+		return false
+	}
+	aGID, _ := decodeStringList(ctx, a.GIDMap)
+	bGID, _ := decodeStringList(ctx, b.GIDMap)
+	return slices.Equal(aGID, bGID)
+}
+
+func (r *InstanceResource) reconcileMounts(ctx context.Context, instanceName string, stateSet, planSet types.Set) diag.Diagnostics {
+	var diags diag.Diagnostics
+
+	stateMounts, sDiags := decodeMounts(ctx, stateSet)
+	diags.Append(sDiags...)
+	planMounts, pDiags := decodeMounts(ctx, planSet)
+	diags.Append(pDiags...)
+	if diags.HasError() {
+		return diags
+	}
+
+	stateByTarget := make(map[string]MountModel, len(stateMounts))
+	for _, m := range stateMounts {
+		stateByTarget[m.Target.ValueString()] = m
+	}
+	planByTarget := make(map[string]MountModel, len(planMounts))
+	for _, m := range planMounts {
+		planByTarget[m.Target.ValueString()] = m
+	}
+
+	var toUnmount []string
+	for target, sm := range stateByTarget {
+		pm, exists := planByTarget[target]
+		if !exists || !mountModelsEqual(ctx, sm, pm) {
+			toUnmount = append(toUnmount, target)
+		}
+	}
+	sort.Strings(toUnmount)
+
+	for _, target := range toUnmount {
+		if err := r.client.UnmountInstance(ctx, instanceName, target); err != nil {
+			diags.AddError("Client Error", fmt.Sprintf("Unable to unmount %s:%s, got error: %s", instanceName, target, err))
+			return diags
+		}
+	}
+
+	var toMount []string
+	for target, pm := range planByTarget {
+		sm, exists := stateByTarget[target]
+		if !exists || !mountModelsEqual(ctx, sm, pm) {
+			toMount = append(toMount, target)
+		}
+	}
+	sort.Strings(toMount)
+
+	for _, target := range toMount {
+		pm := planByTarget[target]
+		uidMaps, uDiags := decodeStringList(ctx, pm.UIDMap)
+		diags.Append(uDiags...)
+		gidMaps, gDiags := decodeStringList(ctx, pm.GIDMap)
+		diags.Append(gDiags...)
+		if diags.HasError() {
+			return diags
+		}
+
+		opts := common.MountOptions{
+			Source:  pm.Source.ValueString(),
+			Target:  pm.Target.ValueString(),
+			Type:    pm.Type.ValueString(),
+			UIDMaps: uidMaps,
+			GIDMaps: gidMaps,
+		}
+		if err := r.client.MountInstance(ctx, instanceName, opts); err != nil {
+			diags.AddError("Client Error", fmt.Sprintf("Unable to mount %s at %s:%s, got error: %s", opts.Source, instanceName, opts.Target, err))
+			return diags
+		}
+	}
+
+	return diags
 }

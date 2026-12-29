@@ -20,6 +20,7 @@ const (
 var (
 	instanceNameRegexp = regexp.MustCompile(`^[a-zA-Z]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`)
 	sizeRegexp         = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)([KkMmGg])?$`)
+	idMapRegexp        = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
 )
 
 // instanceNameValidator validates Multipass instance names against CLI rules.
@@ -259,6 +260,76 @@ func (v cloudInitContentValidator) ValidateString(_ context.Context, req validat
 			req.Path,
 			"Invalid Cloud-Init Content",
 			"cloud_init_content cannot contain NUL characters.",
+		)
+	}
+}
+
+// oneOfValidator validates that a string matches one of the allowed values.
+type oneOfValidator struct {
+	allowed   []string
+	fieldName string
+}
+
+func (v oneOfValidator) Description(_ context.Context) string {
+	return fmt.Sprintf("value must be one of: %s", strings.Join(v.allowed, ", "))
+}
+
+func (v oneOfValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v oneOfValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+
+	value := req.ConfigValue.ValueString()
+	for _, a := range v.allowed {
+		if value == a {
+			return
+		}
+	}
+
+	resp.Diagnostics.AddAttributeError(
+		req.Path,
+		fmt.Sprintf("Invalid %s Value", v.fieldName),
+		fmt.Sprintf("%s value %q must be one of: %s.", v.fieldName, value, strings.Join(v.allowed, ", ")),
+	)
+}
+
+// nonEmptyPathValidator validates non-empty strings without NUL characters.
+type nonEmptyPathValidator struct {
+	fieldName string
+}
+
+func (v nonEmptyPathValidator) Description(_ context.Context) string {
+	return fmt.Sprintf("%s must be non-empty and must not contain NUL characters", v.fieldName)
+}
+
+func (v nonEmptyPathValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v nonEmptyPathValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+
+	value := req.ConfigValue.ValueString()
+	if value == "" {
+		resp.Diagnostics.AddAttributeError(
+			req.Path,
+			fmt.Sprintf("Invalid %s Value", v.fieldName),
+			fmt.Sprintf("%s cannot be empty.", v.fieldName),
+		)
+		return
+	}
+
+	if strings.ContainsRune(value, '\x00') {
+		resp.Diagnostics.AddAttributeError(
+			req.Path,
+			fmt.Sprintf("Invalid %s Value", v.fieldName),
+			fmt.Sprintf("%s cannot contain NUL characters.", v.fieldName),
 		)
 	}
 }
