@@ -136,6 +136,36 @@ func TestMultipassClientLaunchArgs(t *testing.T) {
 		}
 	})
 
+	t.Run("bridged and multiple networks", func(t *testing.T) {
+		var gotArgs []string
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			gotArgs = args
+			return nil, nil, nil
+		})
+
+		err := client.Launch(context.Background(), &common.LaunchOptions{
+			Name:    "net-vm",
+			Bridged: true,
+			Networks: []common.NetworkOptions{
+				{Name: "en0", Mode: "manual", MAC: "52:54:00:ab:cd:ef"},
+				{Name: "en1"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		want := []string{
+			"launch", "--name", "net-vm",
+			"--bridged",
+			"--network", "name=en0,mode=manual,mac=52:54:00:ab:cd:ef",
+			"--network", "name=en1",
+		}
+		if !reflect.DeepEqual(gotArgs, want) {
+			t.Fatalf("args = %v, want %v", gotArgs, want)
+		}
+	})
+
 	t.Run("command failure includes stderr", func(t *testing.T) {
 		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return nil, []byte("launch failed: image not found"), errors.New("exit status 2")
@@ -566,6 +596,50 @@ func TestMultipassClientMountAndUnmount(t *testing.T) {
 		want := []string{"umount", "dev-vm:/guest/dst"}
 		if !reflect.DeepEqual(gotArgs, want) {
 			t.Fatalf("args = %v, want %v", gotArgs, want)
+		}
+	})
+}
+
+func TestMultipassClientListNetworks(t *testing.T) {
+	t.Run("normal list", func(t *testing.T) {
+		payload := `{"list":[{"name":"en0","type":"ethernet","description":"Ethernet"},{"name":"en1","type":"wifi","description":"Wi-Fi"}]}`
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			want := []string{"networks", "--format", "json"}
+			if !reflect.DeepEqual(args, want) {
+				t.Fatalf("args = %v, want %v", args, want)
+			}
+			return []byte(payload), nil, nil
+		})
+
+		nets, err := client.ListNetworks(context.Background())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(nets) != 2 || nets[0].Name != "en0" || nets[1].Type != "wifi" {
+			t.Fatalf("unexpected networks: %+v", nets)
+		}
+	})
+
+	t.Run("null list returns empty non-nil slice", func(t *testing.T) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
+			return []byte(`{"list":null}`), nil, nil
+		})
+		nets, err := client.ListNetworks(context.Background())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if nets == nil || len(nets) != 0 {
+			t.Fatalf("expected empty non-nil slice, got %#v", nets)
+		}
+	})
+
+	t.Run("command error includes stderr", func(t *testing.T) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
+			return nil, []byte("networks unavailable"), errors.New("exit status 1")
+		})
+		_, err := client.ListNetworks(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "networks unavailable") {
+			t.Fatalf("expected stderr in error, got: %v", err)
 		}
 	})
 }

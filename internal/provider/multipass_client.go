@@ -112,6 +112,21 @@ func (c *MultipassClient) Launch(ctx context.Context, opts *common.LaunchOptions
 		stdin = strings.NewReader(opts.CloudInitContent)
 	}
 
+	if opts.Bridged {
+		args = append(args, "--bridged")
+	}
+
+	for _, n := range opts.Networks {
+		parts := []string{"name=" + n.Name}
+		if n.Mode != "" {
+			parts = append(parts, "mode="+n.Mode)
+		}
+		if n.MAC != "" {
+			parts = append(parts, "mac="+n.MAC)
+		}
+		args = append(args, "--network", strings.Join(parts, ","))
+	}
+
 	if opts.Timeout != "" {
 		timeoutSeconds, err := c.durationToSeconds(opts.Timeout)
 		if err != nil {
@@ -354,4 +369,33 @@ func (c *MultipassClient) UnmountInstance(ctx context.Context, instanceName, tar
 	}
 
 	return nil
+}
+
+// ListNetworks returns host network devices available to Multipass instances.
+func (c *MultipassClient) ListNetworks(ctx context.Context) ([]common.MultipassNetwork, error) {
+	args := []string{"networks", "--format", "json"}
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
+	if err != nil {
+		errOut := formatCommandOutput(stdout, stderr)
+		if errOut != "" {
+			return nil, fmt.Errorf("failed to list networks: %w, output: %s", err, errOut)
+		}
+		return nil, fmt.Errorf("failed to list networks: %w", err)
+	}
+
+	var networkList common.MultipassNetworkList
+	if err := json.Unmarshal(stdout, &networkList); err != nil {
+		return nil, fmt.Errorf("failed to parse networks list: %w", err)
+	}
+
+	if networkList.List == nil {
+		return []common.MultipassNetwork{}, nil
+	}
+
+	return networkList.List, nil
 }

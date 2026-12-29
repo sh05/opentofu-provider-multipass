@@ -224,3 +224,65 @@ func TestCloudInitContentValidator(t *testing.T) {
 		})
 	}
 }
+
+func TestOneOfValidator(t *testing.T) {
+	v := oneOfValidator{allowed: []string{"auto", "manual"}, fieldName: "Network Mode"}
+	ctx := context.Background()
+
+	tests := []struct {
+		name    string
+		val     types.String
+		wantErr bool
+	}{
+		{name: "null skipped", val: types.StringNull(), wantErr: false},
+		{name: "unknown skipped", val: types.StringUnknown(), wantErr: false},
+		{name: "auto", val: types.StringValue("auto"), wantErr: false},
+		{name: "manual", val: types.StringValue("manual"), wantErr: false},
+		{name: "invalid", val: types.StringValue("dhcp"), wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var resp validator.StringResponse
+			v.ValidateString(ctx, validator.StringRequest{
+				Path:        path.Root("mode"),
+				ConfigValue: tc.val,
+			}, &resp)
+			if resp.Diagnostics.HasError() != tc.wantErr {
+				t.Fatalf("val=%v: got HasError=%v, want %v", tc.val, resp.Diagnostics.HasError(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestMACAddressValidator(t *testing.T) {
+	v := macAddressValidator{}
+	ctx := context.Background()
+
+	tests := []struct {
+		name    string
+		val     types.String
+		wantErr bool
+	}{
+		{name: "null skipped", val: types.StringNull(), wantErr: false},
+		{name: "unknown skipped", val: types.StringUnknown(), wantErr: false},
+		{name: "lowercase valid", val: types.StringValue("52:54:00:ab:cd:ef"), wantErr: false},
+		{name: "uppercase valid", val: types.StringValue("52:54:00:AB:CD:EF"), wantErr: false},
+		{name: "hyphen separated rejected", val: types.StringValue("52-54-00-ab-cd-ef"), wantErr: true},
+		{name: "too short", val: types.StringValue("52:54:00:ab:cd"), wantErr: true},
+		{name: "non hex", val: types.StringValue("52:54:00:ab:cd:zz"), wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var resp validator.StringResponse
+			v.ValidateString(ctx, validator.StringRequest{
+				Path:        path.Root("mac"),
+				ConfigValue: tc.val,
+			}, &resp)
+			if resp.Diagnostics.HasError() != tc.wantErr {
+				t.Fatalf("val=%v: got HasError=%v, want %v", tc.val, resp.Diagnostics.HasError(), tc.wantErr)
+			}
+		})
+	}
+}

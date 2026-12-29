@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ var (
 	instanceNameRegexp = regexp.MustCompile(`^[a-zA-Z]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`)
 	sizeRegexp         = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)([KkMmGg])?$`)
 	idMapRegexp        = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
+	macAddressRegexp   = regexp.MustCompile(`^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`)
 )
 
 // instanceNameValidator validates Multipass instance names against CLI rules.
@@ -330,6 +332,40 @@ func (v nonEmptyPathValidator) ValidateString(_ context.Context, req validator.S
 			req.Path,
 			fmt.Sprintf("Invalid %s Value", v.fieldName),
 			fmt.Sprintf("%s cannot contain NUL characters.", v.fieldName),
+		)
+	}
+}
+
+// macAddressValidator validates 6-octet colon-separated MAC addresses.
+type macAddressValidator struct{}
+
+func (v macAddressValidator) Description(_ context.Context) string {
+	return "value must be a 6-octet colon-separated MAC address (e.g. '52:54:00:ab:cd:ef')"
+}
+
+func (v macAddressValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v macAddressValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+
+	value := req.ConfigValue.ValueString()
+	if !macAddressRegexp.MatchString(value) {
+		resp.Diagnostics.AddAttributeError(
+			req.Path,
+			"Invalid MAC Address",
+			fmt.Sprintf("MAC address %q must be a 6-octet colon-separated address (e.g. '52:54:00:ab:cd:ef').", value),
+		)
+		return
+	}
+	if _, err := net.ParseMAC(value); err != nil {
+		resp.Diagnostics.AddAttributeError(
+			req.Path,
+			"Invalid MAC Address",
+			fmt.Sprintf("MAC address %q is invalid: %s.", value, err),
 		)
 	}
 }

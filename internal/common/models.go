@@ -201,6 +201,25 @@ func (m *MultipassInstanceInfo) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// NetworkOptions represents a --network interface specification for multipass launch.
+type NetworkOptions struct {
+	Name string
+	Mode string // "auto" or "manual" (optional)
+	MAC  string // optional hardware address
+}
+
+// MultipassNetwork represents a host network entry from multipass networks --format json.
+type MultipassNetwork struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Description string `json:"description"`
+}
+
+// MultipassNetworkList represents the list response from multipass networks.
+type MultipassNetworkList struct {
+	List []MultipassNetwork `json:"list"`
+}
+
 // LaunchOptions represents options for launching a new instance.
 type LaunchOptions struct {
 	Name             string
@@ -210,5 +229,7 @@ type LaunchOptions struct {
 	Disk             string
 	CloudInit        string
 	CloudInitContent string
+	Bridged          bool
+	Networks         []NetworkOptions
 	Timeout          string // Multipass launch timeout (e.g., "5m", "10m")
 }

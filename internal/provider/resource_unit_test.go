@@ -45,6 +45,8 @@ func makeInstanceResourceValue(t *testing.T, ctx context.Context, schemaResp res
 		"disk":               tftypes.NewValue(tftypes.String, nil),
 		"cloud_init":         tftypes.NewValue(tftypes.String, nil),
 		"cloud_init_content": tftypes.NewValue(tftypes.String, nil),
+		"bridged":            tftypes.NewValue(tftypes.Bool, nil),
+		"networks":           tftypes.NewValue(objType.AttributeTypes["networks"], nil),
 		"mounts":             tftypes.NewValue(objType.AttributeTypes["mounts"], nil),
 		"state":              tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
 		"release":            tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
@@ -597,6 +599,86 @@ func TestInstanceResourceReadUpdateDeleteImport(t *testing.T) {
 		r.ImportState(ctx, resource.ImportStateRequest{ID: ""}, errResp)
 		if !errResp.Diagnostics.HasError() {
 			t.Fatal("expected error diagnostic for empty import ID")
+		}
+	})
+}
+
+func TestInstanceResourceNetworks(t *testing.T) {
+	ctx := context.Background()
+	var launchArgs []string
+	r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+		if args[0] == "launch" {
+			launchArgs = args
+			return nil, nil, nil
+		}
+		return []byte(`{"info":{"net-vm":{"state":"Running","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":["192.168.64.20"]}}}`), nil, nil
+	})
+
+	objType := schemaResp.Schema.Type().TerraformType(ctx).(tftypes.Object)
+	listType := objType.AttributeTypes["networks"].(tftypes.List)
+	elemType := listType.ElementType.(tftypes.Object)
+
+	netsVal := tftypes.NewValue(listType, []tftypes.Value{
+		tftypes.NewValue(elemType, map[string]tftypes.Value{
+			"name": tftypes.NewValue(tftypes.String, "en0"),
+			"mode": tftypes.NewValue(tftypes.String, "auto"),
+			"mac":  tftypes.NewValue(tftypes.String, "52:54:00:ab:cd:ef"),
+		}),
+	})
+	planVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+		"name":     tftypes.NewValue(tftypes.String, "net-vm"),
+		"bridged":  tftypes.NewValue(tftypes.Bool, true),
+		"networks": netsVal,
+	})
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Raw: planVal, Schema: schemaResp.Schema}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+	}
+
+	want := []string{"launch", "--name", "net-vm", "--bridged", "--network", "name=en0,mode=auto,mac=52:54:00:ab:cd:ef", "--timeout", "900"}
+	if !reflect.DeepEqual(launchArgs, want) {
+		t.Fatalf("launchArgs = %v, want %v", launchArgs, want)
+	}
+}
+
+func TestNetworksDataSourceRead(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("success", func(t *testing.T) {
+		d := &NetworksDataSource{client: NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
+			return []byte(`{"list":[{"name":"en0","type":"ethernet","description":"Ethernet"}]}`), nil, nil
+		})}
+		var schemaResp datasource.SchemaResponse
+		d.Schema(ctx, datasource.SchemaRequest{}, &schemaResp)
+
+		resp := &datasource.ReadResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+		d.Read(ctx, datasource.ReadRequest{}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		}
+
+		var got NetworksDataSourceModel
+		if diags := resp.State.Get(ctx, &got); diags.HasError() {
+			t.Fatalf("decode error: %v", diags.Errors())
+		}
+		if got.Id.ValueString() != "networks" || len(got.Networks) != 1 || got.Networks[0].Name.ValueString() != "en0" {
+			t.Fatalf("unexpected result: %+v", got)
+		}
+	})
+
+	t.Run("error", func(t *testing.T) {
+		d := &NetworksDataSource{client: NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
+			return nil, []byte("boom"), errors.New("exit status 1")
+		})}
+		var schemaResp datasource.SchemaResponse
+		d.Schema(ctx, datasource.SchemaRequest{}, &schemaResp)
+
+		resp := &datasource.ReadResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+		d.Read(ctx, datasource.ReadRequest{}, resp)
+		if !resp.Diagnostics.HasError() {
+			t.Fatal("expected diagnostic error")
 		}
 	})
 }

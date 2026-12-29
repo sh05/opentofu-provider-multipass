@@ -14,6 +14,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -45,6 +47,13 @@ type MountModel struct {
 	GIDMap types.List   `tfsdk:"gid_map"`
 }
 
+// NetworkModel describes an additional network interface attached at launch time.
+type NetworkModel struct {
+	Name types.String `tfsdk:"name"`
+	Mode types.String `tfsdk:"mode"`
+	MAC  types.String `tfsdk:"mac"`
+}
+
 // InstanceResourceModel describes the resource data model.
 type InstanceResourceModel struct {
 	Id               types.String   `tfsdk:"id"`
@@ -55,6 +64,8 @@ type InstanceResourceModel struct {
 	Disk             types.String   `tfsdk:"disk"`
 	CloudInit        types.String   `tfsdk:"cloud_init"`
 	CloudInitContent types.String   `tfsdk:"cloud_init_content"`
+	Bridged          types.Bool     `tfsdk:"bridged"`
+	Networks         types.List     `tfsdk:"networks"`
 	Mounts           types.Set      `tfsdk:"mounts"`
 	State            types.String   `tfsdk:"state"`
 	Release          types.String   `tfsdk:"release"`
@@ -144,6 +155,45 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				},
 				Validators: []validator.String{
 					cloudInitContentValidator{},
+				},
+			},
+			"bridged": schema.BoolAttribute{
+				MarkdownDescription: "Attach the instance to the configured bridged network (`multipass launch --bridged`).",
+				Optional:            true,
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.RequiresReplace(),
+				},
+			},
+			"networks": schema.ListNestedAttribute{
+				MarkdownDescription: "Additional network interfaces to attach at launch time (`multipass launch --network`).",
+				Optional:            true,
+				PlanModifiers: []planmodifier.List{
+					listplanmodifier.RequiresReplace(),
+				},
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"name": schema.StringAttribute{
+							MarkdownDescription: "Host network interface name (see `data.multipass_networks`), or `bridged`.",
+							Required:            true,
+							Validators: []validator.String{
+								nonEmptyPathValidator{fieldName: "Network Name"},
+							},
+						},
+						"mode": schema.StringAttribute{
+							MarkdownDescription: "Network address mode: `auto` or `manual`.",
+							Optional:            true,
+							Validators: []validator.String{
+								oneOfValidator{allowed: []string{"auto", "manual"}, fieldName: "Network Mode"},
+							},
+						},
+						"mac": schema.StringAttribute{
+							MarkdownDescription: "Optional 6-octet colon-separated MAC address (e.g. `52:54:00:ab:cd:ef`).",
+							Optional:            true,
+							Validators: []validator.String{
+								macAddressValidator{},
+							},
+						},
+					},
 				},
 			},
 			"mounts": schema.SetNestedAttribute{
@@ -301,6 +351,23 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
 
+	var networkOpts []common.NetworkOptions
+	if !data.Networks.IsNull() && !data.Networks.IsUnknown() {
+		var networks []NetworkModel
+		resp.Diagnostics.Append(data.Networks.ElementsAs(ctx, &networks, false)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		networkOpts = make([]common.NetworkOptions, len(networks))
+		for i, n := range networks {
+			networkOpts[i] = common.NetworkOptions{
+				Name: n.Name.ValueString(),
+				Mode: n.Mode.ValueString(),
+				MAC:  n.MAC.ValueString(),
+			}
+		}
+	}
+
 	opts := &common.LaunchOptions{
 		Name:             data.Name.ValueString(),
 		Image:            data.Image.ValueString(),
@@ -309,6 +376,8 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		Disk:             data.Disk.ValueString(),
 		CloudInit:        data.CloudInit.ValueString(),
 		CloudInitContent: data.CloudInitContent.ValueString(),
+		Bridged:          data.Bridged.ValueBool(),
+		Networks:         networkOpts,
 		Timeout:          createTimeout.String(),
 	}
 
