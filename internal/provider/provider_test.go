@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"os/exec"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
@@ -8,7 +9,7 @@ import (
 )
 
 // testAccProtoV6ProviderFactories are used to instantiate a provider during
-// acceptance testing. The factory function will be invoked for every Terraform
+// acceptance testing. The factory function will be invoked for every Terraform/OpenTofu
 // CLI command executed to create a provider server to which the CLI can
 // reattach.
 var testAccProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderServer, error){
@@ -16,14 +17,8 @@ var testAccProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderServe
 }
 
 func testAccPreCheck(t *testing.T) {
-	// You can add checks for required environment variables or other prerequisites here
-	// For example:
-	// if v := os.Getenv("MULTIPASS_BINARY_PATH"); v == "" {
-	//     t.Fatal("MULTIPASS_BINARY_PATH must be set for acceptance tests")
-	// }
-}
-
-func TestMain(m *testing.M) {
-	// You can use this to setup and teardown for tests
-	m.Run()
+	t.Helper()
+	if _, err := exec.LookPath("multipass"); err != nil {
+		t.Fatalf("multipass binary not found in PATH: %v", err)
+	}
 }
