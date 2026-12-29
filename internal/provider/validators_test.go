@@ -194,3 +194,33 @@ func TestCloudInitValidator(t *testing.T) {
 		})
 	}
 }
+
+func TestCloudInitContentValidator(t *testing.T) {
+	v := cloudInitContentValidator{}
+	ctx := context.Background()
+
+	tests := []struct {
+		name    string
+		val     types.String
+		wantErr bool
+	}{
+		{name: "null skipped", val: types.StringNull(), wantErr: false},
+		{name: "unknown skipped", val: types.StringUnknown(), wantErr: false},
+		{name: "valid yaml", val: types.StringValue("#cloud-config\npackages: [git]\n"), wantErr: false},
+		{name: "empty", val: types.StringValue(""), wantErr: true},
+		{name: "nul char", val: types.StringValue("#cloud-config\x00"), wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var resp validator.StringResponse
+			v.ValidateString(ctx, validator.StringRequest{
+				Path:        path.Root("cloud_init_content"),
+				ConfigValue: tc.val,
+			}, &resp)
+			if resp.Diagnostics.HasError() != tc.wantErr {
+				t.Fatalf("val=%v: got HasError=%v (diags=%v), want %v", tc.val, resp.Diagnostics.HasError(), resp.Diagnostics.Errors(), tc.wantErr)
+			}
+		})
+	}
+}

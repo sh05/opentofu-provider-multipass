@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os/exec"
 	"strconv"
@@ -19,11 +20,12 @@ import (
 // ErrInstanceNotFound is returned when a requested Multipass instance does not exist.
 var ErrInstanceNotFound = errors.New("instance not found")
 
-// CommandRunner executes a CLI command and returns its stdout, stderr, and error.
-type CommandRunner func(ctx context.Context, name string, args ...string) (stdout []byte, stderr []byte, err error)
+// CommandRunner executes a CLI command with optional stdin and returns its stdout, stderr, and error.
+type CommandRunner func(ctx context.Context, stdin io.Reader, name string, args ...string) (stdout []byte, stderr []byte, err error)
 
-func defaultCommandRunner(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+func defaultCommandRunner(ctx context.Context, stdin io.Reader, name string, args ...string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -76,6 +78,10 @@ func isNotFoundText(s string) bool {
 
 // Launch creates a new Multipass instance.
 func (c *MultipassClient) Launch(ctx context.Context, opts *common.LaunchOptions) error {
+	if opts.CloudInit != "" && opts.CloudInitContent != "" {
+		return fmt.Errorf("cloud_init and cloud_init_content cannot both be specified")
+	}
+
 	args := []string{"launch"}
 
 	if opts.Image != "" {
@@ -98,8 +104,12 @@ func (c *MultipassClient) Launch(ctx context.Context, opts *common.LaunchOptions
 		args = append(args, "--disk", opts.Disk)
 	}
 
+	var stdin io.Reader
 	if opts.CloudInit != "" {
 		args = append(args, "--cloud-init", opts.CloudInit)
+	} else if opts.CloudInitContent != "" {
+		args = append(args, "--cloud-init", "-")
+		stdin = strings.NewReader(opts.CloudInitContent)
 	}
 
 	if opts.Timeout != "" {
@@ -115,7 +125,7 @@ func (c *MultipassClient) Launch(ctx context.Context, opts *common.LaunchOptions
 		"args":   args,
 	})
 
-	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
+	stdout, stderr, err := c.runner(ctx, stdin, c.binaryPath, args...)
 	if err != nil {
 		return fmt.Errorf("failed to launch instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}
@@ -147,7 +157,7 @@ func (c *MultipassClient) GetInstance(ctx context.Context, name string) (*common
 		"args":   args,
 	})
 
-	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
 	if err != nil {
 		errOut := formatCommandOutput(stdout, stderr)
 		if isNotFoundText(string(stderr)) {
@@ -190,7 +200,7 @@ func (c *MultipassClient) ListInstances(ctx context.Context) ([]common.Multipass
 		"args":   args,
 	})
 
-	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
 	if err != nil {
 		errOut := formatCommandOutput(stdout, stderr)
 		if errOut != "" {
@@ -225,7 +235,7 @@ func (c *MultipassClient) DeleteInstance(ctx context.Context, name string, purge
 		"args":   args,
 	})
 
-	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
 	if err != nil {
 		if isNotFoundText(string(stderr)) {
 			return fmt.Errorf("%w: %s (%s)", ErrInstanceNotFound, name, strings.TrimSpace(string(stderr)))
@@ -244,7 +254,7 @@ func (c *MultipassClient) StartInstance(ctx context.Context, name string) error 
 		"args":   args,
 	})
 
-	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
 	if err != nil {
 		return fmt.Errorf("failed to start instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}
@@ -260,7 +270,7 @@ func (c *MultipassClient) StopInstance(ctx context.Context, name string) error {
 		"args":   args,
 	})
 
-	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
 	if err != nil {
 		return fmt.Errorf("failed to stop instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}
@@ -276,7 +286,7 @@ func (c *MultipassClient) SuspendInstance(ctx context.Context, name string) erro
 		"args":   args,
 	})
 
-	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
 	if err != nil {
 		return fmt.Errorf("failed to suspend instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}
@@ -292,7 +302,7 @@ func (c *MultipassClient) RestartInstance(ctx context.Context, name string) erro
 		"args":   args,
 	})
 
-	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
 	if err != nil {
 		return fmt.Errorf("failed to restart instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}

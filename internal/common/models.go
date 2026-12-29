@@ -187,11 +187,12 @@ func (m *MultipassInstanceInfo) UnmarshalJSON(data []byte) error {
 
 // LaunchOptions represents options for launching a new instance.
 type LaunchOptions struct {
-	Name      string
-	Image     string
-	CPU       string
-	Memory    string
-	Disk      string
-	CloudInit string
-	Timeout   string // Multipass launch timeout (e.g., "5m", "10m")
+	Name             string
+	Image            string
+	CPU              string
+	Memory           string
+	Disk             string
+	CloudInit        string
+	CloudInitContent string
+	Timeout          string // Multipass launch timeout (e.g., "5m", "10m")
 }

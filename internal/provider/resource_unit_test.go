@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"testing"
 
@@ -41,9 +42,10 @@ func makeInstanceResourceValue(t *testing.T, ctx context.Context, schemaResp res
 		"image":      tftypes.NewValue(tftypes.String, nil),
 		"cpu":        tftypes.NewValue(tftypes.String, nil),
 		"memory":     tftypes.NewValue(tftypes.String, nil),
-		"disk":       tftypes.NewValue(tftypes.String, nil),
-		"cloud_init": tftypes.NewValue(tftypes.String, nil),
-		"state":      tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+		"disk":               tftypes.NewValue(tftypes.String, nil),
+		"cloud_init":         tftypes.NewValue(tftypes.String, nil),
+		"cloud_init_content": tftypes.NewValue(tftypes.String, nil),
+		"state":              tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
 		"release":    tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
 		"image_hash": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
 		"ipv4":       tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, tftypes.UnknownValue),
@@ -64,7 +66,7 @@ func TestInstanceResourceCreateMinimalAndEmptyIPv4(t *testing.T) {
 	ctx := context.Background()
 	var calls [][]string
 
-	r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+	r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
 		calls = append(calls, args)
 		if args[0] == "launch" {
 			return nil, nil, nil
@@ -122,7 +124,7 @@ func TestInstanceResourceCreateFullConfig(t *testing.T) {
 	ctx := context.Background()
 	var launchArgs []string
 
-	r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+	r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
 		if args[0] == "launch" {
 			launchArgs = args
 			return nil, nil, nil
@@ -172,11 +174,63 @@ func TestInstanceResourceCreateFullConfig(t *testing.T) {
 	}
 }
 
+func TestInstanceResourceCloudInitContent(t *testing.T) {
+	ctx := context.Background()
+	content := "#cloud-config\nruncmd:\n  - echo hello\n"
+
+	t.Run("create passes inline cloud_init_content via stdin", func(t *testing.T) {
+		var gotArgs []string
+		var gotStdin string
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, stdin io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			if args[0] == "launch" {
+				gotArgs = args
+				if stdin != nil {
+					b, _ := io.ReadAll(stdin)
+					gotStdin = string(b)
+				}
+				return nil, nil, nil
+			}
+			return []byte(`{"info":{"ci-vm":{"state":"Running","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[]}}}`), nil, nil
+		})
+
+		planVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"name":               tftypes.NewValue(tftypes.String, "ci-vm"),
+			"cloud_init_content": tftypes.NewValue(tftypes.String, content),
+		})
+		resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+		r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Raw: planVal, Schema: schemaResp.Schema}}, resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+		}
+		if gotStdin != content {
+			t.Fatalf("stdin = %q, want %q", gotStdin, content)
+		}
+		want := []string{"launch", "--name", "ci-vm", "--cloud-init", "-", "--timeout", "900"}
+		if !reflect.DeepEqual(gotArgs, want) {
+			t.Fatalf("args = %v, want %v", gotArgs, want)
+		}
+	})
+
+	t.Run("validate config rejects both cloud_init and cloud_init_content", func(t *testing.T) {
+		r, schemaResp := newInstanceResourceWithRunner(t, nil)
+		cfgVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
+			"name":               tftypes.NewValue(tftypes.String, "ci-vm"),
+			"cloud_init":         tftypes.NewValue(tftypes.String, "./cloud-init.yaml"),
+			"cloud_init_content": tftypes.NewValue(tftypes.String, content),
+		})
+		var resp resource.ValidateConfigResponse
+		r.ValidateConfig(ctx, resource.ValidateConfigRequest{Config: tfsdk.Config{Raw: cfgVal, Schema: schemaResp.Schema}}, &resp)
+		if !resp.Diagnostics.HasError() {
+			t.Fatal("expected error diagnostic when both cloud_init and cloud_init_content are set")
+		}
+	})
+}
+
 func TestInstanceResourceReadUpdateDeleteImport(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("read clears disappeared IPv4 and keeps user fields", func(t *testing.T) {
-		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return []byte(`{"info":{"my-vm":{"state":"Stopped","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":[]}}}`), nil, nil
 		})
 
@@ -215,7 +269,7 @@ func TestInstanceResourceReadUpdateDeleteImport(t *testing.T) {
 	})
 
 	t.Run("read removes resource when not found", func(t *testing.T) {
-		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return nil, []byte(`instance "gone-vm" does not exist`), errors.New("exit status 2")
 		})
 
@@ -239,7 +293,7 @@ func TestInstanceResourceReadUpdateDeleteImport(t *testing.T) {
 	})
 
 	t.Run("update refreshes computed fields on timeouts-only change", func(t *testing.T) {
-		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return []byte(`{"info":{"upd-vm":{"state":"Running","release":"Ubuntu 24.04 LTS","image_hash":"h9","ipv4":["192.168.64.9"]}}}`), nil, nil
 		})
 
@@ -290,7 +344,7 @@ func TestInstanceResourceReadUpdateDeleteImport(t *testing.T) {
 
 	t.Run("delete uses purge and ignores not found", func(t *testing.T) {
 		var gotArgs []string
-		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+		r, schemaResp := newInstanceResourceWithRunner(t, func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
 			gotArgs = args
 			return nil, []byte(`instance "del-vm" does not exist`), errors.New("exit status 2")
 		})
@@ -364,7 +418,7 @@ func TestInstanceDataSourceRead(t *testing.T) {
 	}
 
 	t.Run("query by name populates instance.name", func(t *testing.T) {
-		d := &InstanceDataSource{client: NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		d := &InstanceDataSource{client: NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return []byte(`{"info":{"web-vm":{"state":"Running","release":"Ubuntu 24.04 LTS","image_hash":"h1","ipv4":["192.168.64.7"]}}}`), nil, nil
 		})}
 		var schemaResp datasource.SchemaResponse
@@ -389,7 +443,7 @@ func TestInstanceDataSourceRead(t *testing.T) {
 	})
 
 	t.Run("list all instances", func(t *testing.T) {
-		d := &InstanceDataSource{client: NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		d := &InstanceDataSource{client: NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return []byte(`{"list":[{"name":"vm1","state":"Running","ipv4":["192.168.64.2"],"release":"24.04 LTS"},{"name":"vm2","state":"Stopped","ipv4":[],"release":"24.04 LTS"}]}`), nil, nil
 		})}
 		var schemaResp datasource.SchemaResponse
@@ -411,7 +465,7 @@ func TestInstanceDataSourceRead(t *testing.T) {
 	})
 
 	t.Run("nonexistent instance returns diagnostic error", func(t *testing.T) {
-		d := &InstanceDataSource{client: NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		d := &InstanceDataSource{client: NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return nil, []byte(`instance "nope" does not exist`), errors.New("exit status 2")
 		})}
 		var schemaResp datasource.SchemaResponse

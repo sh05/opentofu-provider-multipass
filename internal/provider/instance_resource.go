@@ -22,6 +22,7 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = &InstanceResource{}
 var _ resource.ResourceWithImportState = &InstanceResource{}
+var _ resource.ResourceWithValidateConfig = &InstanceResource{}
 
 func NewInstanceResource() resource.Resource {
 	return &InstanceResource{}
@@ -39,9 +40,10 @@ type InstanceResourceModel struct {
 	Image     types.String   `tfsdk:"image"`
 	CPU       types.String   `tfsdk:"cpu"`
 	Memory    types.String   `tfsdk:"memory"`
-	Disk      types.String   `tfsdk:"disk"`
-	CloudInit types.String   `tfsdk:"cloud_init"`
-	State     types.String   `tfsdk:"state"`
+	Disk             types.String   `tfsdk:"disk"`
+	CloudInit        types.String   `tfsdk:"cloud_init"`
+	CloudInitContent types.String   `tfsdk:"cloud_init_content"`
+	State            types.String   `tfsdk:"state"`
 	Release   types.String   `tfsdk:"release"`
 	ImageHash types.String   `tfsdk:"image_hash"`
 	IPv4      types.List     `tfsdk:"ipv4"`
@@ -112,13 +114,23 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				},
 			},
 			"cloud_init": schema.StringAttribute{
-				MarkdownDescription: "Path or URL to a cloud-init configuration file",
+				MarkdownDescription: "Path or URL to a cloud-init configuration file. Conflicts with `cloud_init_content`.",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
 				Validators: []validator.String{
 					cloudInitValidator{},
+				},
+			},
+			"cloud_init_content": schema.StringAttribute{
+				MarkdownDescription: "Inline cloud-init user-data YAML content passed to Multipass via stdin (`--cloud-init -`). Conflicts with `cloud_init`.",
+				Optional:            true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
+				Validators: []validator.String{
+					cloudInitContentValidator{},
 				},
 			},
 			"state": schema.StringAttribute{
@@ -174,6 +186,24 @@ func (r *InstanceResource) Configure(ctx context.Context, req resource.Configure
 	r.client = client
 }
 
+func (r *InstanceResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var data InstanceResourceModel
+
+	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if !data.CloudInit.IsNull() && !data.CloudInit.IsUnknown() &&
+		!data.CloudInitContent.IsNull() && !data.CloudInitContent.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("cloud_init_content"),
+			"Conflicting Cloud-Init Attributes",
+			"`cloud_init` and `cloud_init_content` cannot both be specified. Set only one.",
+		)
+	}
+}
+
 func (r *InstanceResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var data InstanceResourceModel
 
@@ -199,9 +229,10 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		Image:     data.Image.ValueString(),
 		CPU:       data.CPU.ValueString(),
 		Memory:    data.Memory.ValueString(),
-		Disk:      data.Disk.ValueString(),
-		CloudInit: data.CloudInit.ValueString(),
-		Timeout:   createTimeout.String(),
+		Disk:             data.Disk.ValueString(),
+		CloudInit:        data.CloudInit.ValueString(),
+		CloudInitContent: data.CloudInitContent.ValueString(),
+		Timeout:          createTimeout.String(),
 	}
 
 	tflog.Trace(ctx, "launching multipass instance", map[string]any{"name": opts.Name})

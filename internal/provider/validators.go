@@ -227,3 +227,38 @@ func (v cloudInitValidator) ValidateString(_ context.Context, req validator.Stri
 		)
 	}
 }
+
+// cloudInitContentValidator validates inline cloud-init user-data content.
+type cloudInitContentValidator struct{}
+
+func (v cloudInitContentValidator) Description(_ context.Context) string {
+	return "value must be non-empty cloud-init user-data without NUL characters"
+}
+
+func (v cloudInitContentValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v cloudInitContentValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+
+	value := req.ConfigValue.ValueString()
+	if value == "" {
+		resp.Diagnostics.AddAttributeError(
+			req.Path,
+			"Invalid Cloud-Init Content",
+			"cloud_init_content cannot be empty when specified.",
+		)
+		return
+	}
+
+	if strings.ContainsRune(value, '\x00') {
+		resp.Diagnostics.AddAttributeError(
+			req.Path,
+			"Invalid Cloud-Init Content",
+			"cloud_init_content cannot contain NUL characters.",
+		)
+	}
+}

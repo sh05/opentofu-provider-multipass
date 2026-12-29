@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -32,7 +33,7 @@ func TestMultipassClientLaunchArgs(t *testing.T) {
 	t.Run("full options", func(t *testing.T) {
 		var gotBin string
 		var gotArgs []string
-		client := NewMultipassClientWithRunner("/usr/local/bin/multipass", func(_ context.Context, name string, args ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("/usr/local/bin/multipass", func(_ context.Context, _ io.Reader, name string, args ...string) ([]byte, []byte, error) {
 			gotBin = name
 			gotArgs = args
 			return nil, nil, nil
@@ -70,7 +71,7 @@ func TestMultipassClientLaunchArgs(t *testing.T) {
 
 	t.Run("minimal options", func(t *testing.T) {
 		var gotArgs []string
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
 			gotArgs = args
 			return nil, nil, nil
 		})
@@ -85,8 +86,58 @@ func TestMultipassClientLaunchArgs(t *testing.T) {
 		}
 	})
 
+	t.Run("inline cloud_init_content uses stdin", func(t *testing.T) {
+		var gotArgs []string
+		var gotStdin string
+		content := "#cloud-config\npackages:\n  - curl\n"
+		client := NewMultipassClientWithRunner("", func(_ context.Context, stdin io.Reader, _ string, args ...string) ([]byte, []byte, error) {
+			gotArgs = args
+			if stdin == nil {
+				t.Fatal("expected non-nil stdin for cloud_init_content")
+			}
+			b, err := io.ReadAll(stdin)
+			if err != nil {
+				t.Fatalf("failed reading stdin: %v", err)
+			}
+			gotStdin = string(b)
+			return nil, nil, nil
+		})
+
+		err := client.Launch(context.Background(), &common.LaunchOptions{
+			Name:             "inline-vm",
+			CloudInitContent: content,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		wantArgs := []string{"launch", "--name", "inline-vm", "--cloud-init", "-"}
+		if !reflect.DeepEqual(gotArgs, wantArgs) {
+			t.Fatalf("args = %v, want %v", gotArgs, wantArgs)
+		}
+		if gotStdin != content {
+			t.Fatalf("stdin = %q, want %q", gotStdin, content)
+		}
+	})
+
+	t.Run("conflicting cloud_init and cloud_init_content rejected", func(t *testing.T) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
+			t.Fatal("runner must not be called on conflicting cloud_init options")
+			return nil, nil, nil
+		})
+
+		err := client.Launch(context.Background(), &common.LaunchOptions{
+			Name:             "conflict-vm",
+			CloudInit:        "./cloud-init.yaml",
+			CloudInitContent: "#cloud-config\n",
+		})
+		if err == nil || !strings.Contains(err.Error(), "cannot both be specified") {
+			t.Fatalf("expected conflict error, got: %v", err)
+		}
+	})
+
 	t.Run("command failure includes stderr", func(t *testing.T) {
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return nil, []byte("launch failed: image not found"), errors.New("exit status 2")
 		})
 
@@ -101,7 +152,7 @@ func TestMultipassClientLaunchArgs(t *testing.T) {
 }
 
 func TestMultipassClientInvalidTimeout(t *testing.T) {
-	client := NewMultipassClientWithRunner("multipass", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+	client := NewMultipassClientWithRunner("multipass", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 		return nil, nil, nil
 	})
 
@@ -191,7 +242,7 @@ func TestMultipassClientGetInstance(t *testing.T) {
 				}
 			}
 		}`
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
 			want := []string{"info", "dev-vm", "--format", "json"}
 			if !reflect.DeepEqual(args, want) {
 				t.Fatalf("args = %v, want %v", args, want)
@@ -235,7 +286,7 @@ func TestMultipassClientGetInstance(t *testing.T) {
 				}
 			}
 		}`
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return []byte(payload), nil, nil
 		})
 
@@ -262,7 +313,7 @@ func TestMultipassClientGetInstance(t *testing.T) {
 
 	t.Run("array entry format", func(t *testing.T) {
 		payload := `{"info": {"arr-vm": [{"state": "Stopped", "release": "Ubuntu 24.04 LTS", "cpu_count": 1, "ipv4": []}]}}`
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return []byte(payload), nil, nil
 		})
 
@@ -276,7 +327,7 @@ func TestMultipassClientGetInstance(t *testing.T) {
 	})
 
 	t.Run("does not exist stderr returns ErrInstanceNotFound", func(t *testing.T) {
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return nil, []byte("info failed: The following errors occurred:\ninstance \"ghost\" does not exist\n"), errors.New("exit status 2")
 		})
 
@@ -293,7 +344,7 @@ func TestMultipassClientGetInstance(t *testing.T) {
 	})
 
 	t.Run("json errors with does not exist returns ErrInstanceNotFound", func(t *testing.T) {
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return []byte(`{"errors":["instance \"ghost\" does not exist"],"info":{}}`), nil, nil
 		})
 
@@ -304,7 +355,7 @@ func TestMultipassClientGetInstance(t *testing.T) {
 	})
 
 	t.Run("empty name rejected", func(t *testing.T) {
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			t.Fatal("runner should not be called for empty name")
 			return nil, nil, nil
 		})
@@ -314,7 +365,7 @@ func TestMultipassClientGetInstance(t *testing.T) {
 	})
 
 	t.Run("invalid json returns error", func(t *testing.T) {
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return []byte("{not-json"), nil, nil
 		})
 		if _, err := client.GetInstance(context.Background(), "dev-vm"); err == nil {
@@ -326,7 +377,7 @@ func TestMultipassClientGetInstance(t *testing.T) {
 func TestMultipassClientListInstances(t *testing.T) {
 	t.Run("normal list", func(t *testing.T) {
 		payload := `{"list":[{"name":"vm1","state":"Running","ipv4":["192.168.64.2"],"release":"24.04 LTS"}]}`
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
 			want := []string{"list", "--format", "json"}
 			if !reflect.DeepEqual(args, want) {
 				t.Fatalf("args = %v, want %v", args, want)
@@ -344,7 +395,7 @@ func TestMultipassClientListInstances(t *testing.T) {
 	})
 
 	t.Run("null list returns empty non-nil slice", func(t *testing.T) {
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return []byte(`{"list":null}`), nil, nil
 		})
 
@@ -358,7 +409,7 @@ func TestMultipassClientListInstances(t *testing.T) {
 	})
 
 	t.Run("command error includes stderr", func(t *testing.T) {
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return nil, []byte("daemon unavailable"), errors.New("exit status 1")
 		})
 
@@ -373,7 +424,7 @@ func TestMultipassClientDeleteInstance(t *testing.T) {
 	t.Run("purge uses single scoped command", func(t *testing.T) {
 		calls := 0
 		var gotArgs []string
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
 			calls++
 			gotArgs = args
 			return nil, nil, nil
@@ -393,7 +444,7 @@ func TestMultipassClientDeleteInstance(t *testing.T) {
 
 	t.Run("without purge", func(t *testing.T) {
 		var gotArgs []string
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
 			gotArgs = args
 			return nil, nil, nil
 		})
@@ -408,7 +459,7 @@ func TestMultipassClientDeleteInstance(t *testing.T) {
 	})
 
 	t.Run("not found returns ErrInstanceNotFound", func(t *testing.T) {
-		client := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+		client := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 			return nil, []byte(`instance "missing" does not exist`), errors.New("exit status 2")
 		})
 
@@ -435,7 +486,7 @@ func TestMultipassClientLifecycleCommands(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotArgs []string
-			okClient := NewMultipassClientWithRunner("", func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+			okClient := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, args ...string) ([]byte, []byte, error) {
 				gotArgs = args
 				return nil, nil, nil
 			})
@@ -447,7 +498,7 @@ func TestMultipassClientLifecycleCommands(t *testing.T) {
 				t.Fatalf("args = %v, want %v", gotArgs, want)
 			}
 
-			failClient := NewMultipassClientWithRunner("", func(_ context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+			failClient := NewMultipassClientWithRunner("", func(_ context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 				return nil, []byte("boom"), errors.New("exit status 1")
 			})
 			err := tc.call(failClient, context.Background(), "my-vm")
@@ -462,7 +513,7 @@ func TestMultipassClientContextPropagation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	client := NewMultipassClientWithRunner("", func(gotCtx context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+	client := NewMultipassClientWithRunner("", func(gotCtx context.Context, _ io.Reader, _ string, _ ...string) ([]byte, []byte, error) {
 		if gotCtx.Err() == nil {
 			t.Error("expected canceled context to be propagated to runner")
 		}
