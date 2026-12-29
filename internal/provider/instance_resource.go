@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/sh05/terraform-provider-multipass/internal/common"
@@ -69,6 +70,9 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
+				Validators: []validator.String{
+					instanceNameValidator{},
+				},
 			},
 			"image": schema.StringAttribute{
 				MarkdownDescription: "Ubuntu image to use (e.g. 'ubuntu', '22.04', '24.04')",
@@ -83,12 +87,18 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
+				Validators: []validator.String{
+					cpuValidator{},
+				},
 			},
 			"memory": schema.StringAttribute{
 				MarkdownDescription: "Amount of memory to allocate (e.g. '1G', '512M'; minimum: 512M)",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
+				},
+				Validators: []validator.String{
+					sizeValidator{minBytes: minMemoryBytes, minHuman: "512M", fieldName: "Memory"},
 				},
 			},
 			"disk": schema.StringAttribute{
@@ -97,12 +107,18 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
+				Validators: []validator.String{
+					sizeValidator{minBytes: minDiskBytes, minHuman: "1G", fieldName: "Disk"},
+				},
 			},
 			"cloud_init": schema.StringAttribute{
 				MarkdownDescription: "Path or URL to a cloud-init configuration file",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
+				},
+				Validators: []validator.String{
+					cloudInitValidator{},
 				},
 			},
 			"state": schema.StringAttribute{

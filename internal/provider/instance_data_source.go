@@ -7,6 +7,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/sh05/terraform-provider-multipass/internal/common"
@@ -57,6 +58,9 @@ func (d *InstanceDataSource) Schema(ctx context.Context, req datasource.SchemaRe
 			"name": schema.StringAttribute{
 				MarkdownDescription: "Name of the instance to retrieve. If not specified, all instances will be returned.",
 				Optional:            true,
+				Validators: []validator.String{
+					instanceNameValidator{},
+				},
 			},
 			"instance": schema.SingleNestedAttribute{
 				MarkdownDescription: "Instance details (when querying by name)",
