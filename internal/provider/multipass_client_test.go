@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,7 +68,7 @@ func TestMultipassClientWithNonExistentBinary(t *testing.T) {
 		Image: "22.04",
 	}
 	
-	err := client.Launch(opts)
+	err := client.Launch(context.Background(), opts)
 	if err == nil {
 		t.Error("Expected error when using non-existent binary, got nil")
 	}
@@ -116,7 +117,7 @@ func TestMultipassClientInvalidTimeout(t *testing.T) {
 				Timeout: tc.timeout,
 			}
 			
-			err := client.Launch(opts)
+			err := client.Launch(context.Background(), opts)
 			if tc.wantErr && err == nil {
 				t.Error("Expected error, got nil")
 			}
@@ -131,7 +132,7 @@ func TestMultipassClientInvalidTimeout(t *testing.T) {
 func TestMultipassClientGetInstanceWithNonExistentBinary(t *testing.T) {
 	client := NewMultipassClient("/non/existent/binary")
 	
-	instance, err := client.GetInstance("test-instance")
+	instance, err := client.GetInstance(context.Background(), "test-instance")
 	if err == nil {
 		t.Error("Expected error when using non-existent binary, got nil")
 	}
@@ -148,7 +149,7 @@ func TestMultipassClientGetInstanceWithNonExistentBinary(t *testing.T) {
 func TestMultipassClientListInstancesError(t *testing.T) {
 	client := NewMultipassClient("/non/existent/binary")
 	
-	instances, err := client.ListInstances()
+	instances, err := client.ListInstances(context.Background())
 	if err == nil {
 		t.Error("Expected error when using non-existent binary, got nil")
 	}
@@ -161,7 +162,7 @@ func TestMultipassClientListInstancesError(t *testing.T) {
 func TestMultipassClientDeleteInstanceError(t *testing.T) {
 	client := NewMultipassClient("/non/existent/binary")
 	
-	err := client.DeleteInstance("test-instance", false)
+	err := client.DeleteInstance(context.Background(), "test-instance", false)
 	if err == nil {
 		t.Error("Expected error when using non-existent binary, got nil")
 	}
@@ -175,7 +176,7 @@ func TestMultipassClientDeleteInstanceError(t *testing.T) {
 func TestMultipassClientStartInstanceError(t *testing.T) {
 	client := NewMultipassClient("/non/existent/binary")
 	
-	err := client.StartInstance("test-instance")
+	err := client.StartInstance(context.Background(), "test-instance")
 	if err == nil {
 		t.Error("Expected error when using non-existent binary, got nil")
 	}
@@ -189,7 +190,7 @@ func TestMultipassClientStartInstanceError(t *testing.T) {
 func TestMultipassClientStopInstanceError(t *testing.T) {
 	client := NewMultipassClient("/non/existent/binary")
 	
-	err := client.StopInstance("test-instance")
+	err := client.StopInstance(context.Background(), "test-instance")
 	if err == nil {
 		t.Error("Expected error when using non-existent binary, got nil")
 	}
@@ -203,7 +204,7 @@ func TestMultipassClientStopInstanceError(t *testing.T) {
 func TestMultipassClientSuspendInstanceError(t *testing.T) {
 	client := NewMultipassClient("/non/existent/binary")
 	
-	err := client.SuspendInstance("test-instance")
+	err := client.SuspendInstance(context.Background(), "test-instance")
 	if err == nil {
 		t.Error("Expected error when using non-existent binary, got nil")
 	}
@@ -217,7 +218,7 @@ func TestMultipassClientSuspendInstanceError(t *testing.T) {
 func TestMultipassClientRestartInstanceError(t *testing.T) {
 	client := NewMultipassClient("/non/existent/binary")
 	
-	err := client.RestartInstance("test-instance")
+	err := client.RestartInstance(context.Background(), "test-instance")
 	if err == nil {
 		t.Error("Expected error when using non-existent binary, got nil")
 	}
@@ -246,7 +247,7 @@ func TestMultipassClientWithPermissionError(t *testing.T) {
 		Image: "22.04",
 	}
 	
-	err = client.Launch(opts)
+	err = client.Launch(context.Background(), opts)
 	if err == nil {
 		t.Error("Expected error due to permission denied, got nil")
 	}

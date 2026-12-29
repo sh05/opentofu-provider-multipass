@@ -1,32 +1,81 @@
 package provider
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/sh05/terraform-provider-multipass/internal/common"
 )
 
-// MultipassClient wraps the Multipass CLI
-type MultipassClient struct {
-	binaryPath string
+// ErrInstanceNotFound is returned when a requested Multipass instance does not exist.
+var ErrInstanceNotFound = errors.New("instance not found")
+
+// CommandRunner executes a CLI command and returns its stdout, stderr, and error.
+type CommandRunner func(ctx context.Context, name string, args ...string) (stdout []byte, stderr []byte, err error)
+
+func defaultCommandRunner(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.Bytes(), stderr.Bytes(), err
 }
 
-// NewMultipassClient creates a new Multipass client
+// MultipassClient wraps the Multipass CLI.
+type MultipassClient struct {
+	binaryPath string
+	runner     CommandRunner
+}
+
+// NewMultipassClient creates a new Multipass client using os/exec.
 func NewMultipassClient(binaryPath string) *MultipassClient {
+	return NewMultipassClientWithRunner(binaryPath, defaultCommandRunner)
+}
+
+// NewMultipassClientWithRunner creates a new Multipass client with a custom CommandRunner.
+func NewMultipassClientWithRunner(binaryPath string, runner CommandRunner) *MultipassClient {
 	if binaryPath == "" {
 		binaryPath = "multipass"
 	}
+	if runner == nil {
+		runner = defaultCommandRunner
+	}
 	return &MultipassClient{
 		binaryPath: binaryPath,
+		runner:     runner,
 	}
 }
 
-// Launch creates a new Multipass instance
-func (c *MultipassClient) Launch(opts *common.LaunchOptions) error {
+func formatCommandOutput(stdout, stderr []byte) string {
+	errStr := strings.TrimSpace(string(stderr))
+	outStr := strings.TrimSpace(string(stdout))
+	switch {
+	case errStr != "" && outStr != "":
+		return fmt.Sprintf("stderr: %s, stdout: %s", errStr, outStr)
+	case errStr != "":
+		return errStr
+	default:
+		return outStr
+	}
+}
+
+func isNotFoundText(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, "does not exist") || strings.Contains(lower, "not found")
+}
+
+// Launch creates a new Multipass instance.
+func (c *MultipassClient) Launch(ctx context.Context, opts *common.LaunchOptions) error {
 	args := []string{"launch"}
 
 	if opts.Image != "" {
@@ -54,7 +103,6 @@ func (c *MultipassClient) Launch(opts *common.LaunchOptions) error {
 	}
 
 	if opts.Timeout != "" {
-		// Convert duration string to seconds for multipass
 		timeoutSeconds, err := c.durationToSeconds(opts.Timeout)
 		if err != nil {
 			return fmt.Errorf("invalid timeout format '%s': %w", opts.Timeout, err)
@@ -62,127 +110,191 @@ func (c *MultipassClient) Launch(opts *common.LaunchOptions) error {
 		args = append(args, "--timeout", timeoutSeconds)
 	}
 
-	// Log the command being executed for debugging
-	fmt.Printf("Executing multipass command: %s %s\n", c.binaryPath, strings.Join(args, " "))
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
 
-	cmd := exec.Command(c.binaryPath, args...)
-	output, err := cmd.CombinedOutput()
+	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
 	if err != nil {
-		return fmt.Errorf("failed to launch instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to launch instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}
 
 	return nil
 }
 
-// durationToSeconds converts duration strings like "5m", "300s", "10m30s" to seconds string
+// durationToSeconds converts positive duration strings like "5m", "300s", "10m30s" to integer seconds.
 func (c *MultipassClient) durationToSeconds(durationStr string) (string, error) {
 	duration, err := time.ParseDuration(durationStr)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%.0f", duration.Seconds()), nil
+	if duration <= 0 {
+		return "", fmt.Errorf("timeout duration must be positive, got %s", durationStr)
+	}
+	return strconv.FormatInt(int64(math.Ceil(duration.Seconds())), 10), nil
 }
 
-// GetInstance retrieves information about a specific instance
-func (c *MultipassClient) GetInstance(name string) (*common.MultipassInstance, error) {
-	cmd := exec.Command(c.binaryPath, "info", name, "--format", "json")
-	output, err := cmd.Output()
+// GetInstance retrieves information about a specific instance.
+func (c *MultipassClient) GetInstance(ctx context.Context, name string) (*common.MultipassInstance, error) {
+	if name == "" {
+		return nil, fmt.Errorf("instance name cannot be empty")
+	}
+
+	args := []string{"info", name, "--format", "json"}
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
 	if err != nil {
+		errOut := formatCommandOutput(stdout, stderr)
+		if isNotFoundText(string(stderr)) {
+			return nil, fmt.Errorf("%w: %s (%s)", ErrInstanceNotFound, name, strings.TrimSpace(string(stderr)))
+		}
+		if errOut != "" {
+			return nil, fmt.Errorf("failed to get instance info: %w, output: %s", err, errOut)
+		}
 		return nil, fmt.Errorf("failed to get instance info: %w", err)
 	}
 
 	var info common.MultipassInstanceInfo
-	if err := json.Unmarshal(output, &info); err != nil {
+	if err := json.Unmarshal(stdout, &info); err != nil {
 		return nil, fmt.Errorf("failed to parse instance info: %w", err)
 	}
 
 	if len(info.Errors) > 0 {
-		return nil, fmt.Errorf("multipass errors: %s", strings.Join(info.Errors, ", "))
+		joined := strings.Join(info.Errors, ", ")
+		if isNotFoundText(joined) {
+			return nil, fmt.Errorf("%w: %s (%s)", ErrInstanceNotFound, name, joined)
+		}
+		return nil, fmt.Errorf("multipass errors: %s", joined)
 	}
 
 	if instance, exists := info.Info[name]; exists {
+		if instance.Name == "" {
+			instance.Name = name
+		}
 		return &instance, nil
 	}
 
-	return nil, fmt.Errorf("instance %s not found", name)
+	return nil, fmt.Errorf("%w: %s", ErrInstanceNotFound, name)
 }
 
-// ListInstances returns all instances
-func (c *MultipassClient) ListInstances() ([]common.MultipassInstance, error) {
-	cmd := exec.Command(c.binaryPath, "list", "--format", "json")
-	output, err := cmd.Output()
+// ListInstances returns all instances.
+func (c *MultipassClient) ListInstances(ctx context.Context) ([]common.MultipassInstance, error) {
+	args := []string{"list", "--format", "json"}
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
 	if err != nil {
+		errOut := formatCommandOutput(stdout, stderr)
+		if errOut != "" {
+			return nil, fmt.Errorf("failed to list instances: %w, output: %s", err, errOut)
+		}
 		return nil, fmt.Errorf("failed to list instances: %w", err)
 	}
 
 	var instanceList common.MultipassInstanceList
-	if err := json.Unmarshal(output, &instanceList); err != nil {
+	if err := json.Unmarshal(stdout, &instanceList); err != nil {
 		return nil, fmt.Errorf("failed to parse instance list: %w", err)
+	}
+
+	if instanceList.List == nil {
+		return []common.MultipassInstance{}, nil
 	}
 
 	return instanceList.List, nil
 }
 
-// DeleteInstance deletes a Multipass instance
-func (c *MultipassClient) DeleteInstance(name string, purge bool) error {
-	// First delete the instance
-	cmd := exec.Command(c.binaryPath, "delete", name)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to delete instance: %w, output: %s", err, string(output))
-	}
-
-	// Then purge if requested
+// DeleteInstance deletes a Multipass instance.
+// When purge is true, it passes --purge scoped strictly to the target instance.
+func (c *MultipassClient) DeleteInstance(ctx context.Context, name string, purge bool) error {
+	args := []string{"delete"}
 	if purge {
-		cmd = exec.Command(c.binaryPath, "purge")
-		output, err = cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("failed to purge instance: %w, output: %s", err, string(output))
+		args = append(args, "--purge")
+	}
+	args = append(args, name)
+
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
+	if err != nil {
+		if isNotFoundText(string(stderr)) {
+			return fmt.Errorf("%w: %s (%s)", ErrInstanceNotFound, name, strings.TrimSpace(string(stderr)))
 		}
+		return fmt.Errorf("failed to delete instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}
 
 	return nil
 }
 
-// StartInstance starts a stopped instance
-func (c *MultipassClient) StartInstance(name string) error {
-	cmd := exec.Command(c.binaryPath, "start", name)
-	output, err := cmd.CombinedOutput()
+// StartInstance starts a stopped instance.
+func (c *MultipassClient) StartInstance(ctx context.Context, name string) error {
+	args := []string{"start", name}
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
 	if err != nil {
-		return fmt.Errorf("failed to start instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to start instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}
 
 	return nil
 }
 
-// StopInstance stops a running instance
-func (c *MultipassClient) StopInstance(name string) error {
-	cmd := exec.Command(c.binaryPath, "stop", name)
-	output, err := cmd.CombinedOutput()
+// StopInstance stops a running instance.
+func (c *MultipassClient) StopInstance(ctx context.Context, name string) error {
+	args := []string{"stop", name}
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
 	if err != nil {
-		return fmt.Errorf("failed to stop instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to stop instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}
 
 	return nil
 }
 
-// SuspendInstance suspends a running instance
-func (c *MultipassClient) SuspendInstance(name string) error {
-	cmd := exec.Command(c.binaryPath, "suspend", name)
-	output, err := cmd.CombinedOutput()
+// SuspendInstance suspends a running instance.
+func (c *MultipassClient) SuspendInstance(ctx context.Context, name string) error {
+	args := []string{"suspend", name}
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
 	if err != nil {
-		return fmt.Errorf("failed to suspend instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to suspend instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}
 
 	return nil
 }
 
-// RestartInstance restarts an instance
-func (c *MultipassClient) RestartInstance(name string) error {
-	cmd := exec.Command(c.binaryPath, "restart", name)
-	output, err := cmd.CombinedOutput()
+// RestartInstance restarts an instance.
+func (c *MultipassClient) RestartInstance(ctx context.Context, name string) error {
+	args := []string{"restart", name}
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, c.binaryPath, args...)
 	if err != nil {
-		return fmt.Errorf("failed to restart instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to restart instance: %w, output: %s", err, formatCommandOutput(stdout, stderr))
 	}
 
 	return nil

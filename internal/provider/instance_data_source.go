@@ -153,7 +153,7 @@ func (d *InstanceDataSource) Read(ctx context.Context, req datasource.ReadReques
 		instanceName := data.Name.ValueString()
 		tflog.Trace(ctx, "reading multipass instance", map[string]interface{}{"name": instanceName})
 
-		instance, err := d.client.GetInstance(instanceName)
+		instance, err := d.client.GetInstance(ctx, instanceName)
 		if err != nil {
 			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read instance, got error: %s", err))
 			return
@@ -167,7 +167,7 @@ func (d *InstanceDataSource) Read(ctx context.Context, req datasource.ReadReques
 		// List all instances
 		tflog.Trace(ctx, "listing all multipass instances")
 
-		instances, err := d.client.ListInstances()
+		instances, err := d.client.ListInstances(ctx)
 		if err != nil {
 			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to list instances, got error: %s", err))
 			return

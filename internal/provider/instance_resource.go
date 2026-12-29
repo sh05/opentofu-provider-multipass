@@ -2,8 +2,8 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
@@ -185,7 +185,7 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	// Launch the instance
 	tflog.Trace(ctx, "launching multipass instance", map[string]interface{}{"name": opts.Name})
 
-	err := r.client.Launch(opts)
+	err := r.client.Launch(ctx, opts)
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to create instance, got error: %s", err))
 		return
@@ -195,7 +195,7 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	data.Id = data.Name
 
 	// Read the instance to get current state
-	instance, err := r.client.GetInstance(data.Name.ValueString())
+	instance, err := r.client.GetInstance(ctx, data.Name.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read instance after creation, got error: %s", err))
 		return
@@ -232,9 +232,9 @@ func (r *InstanceResource) Read(ctx context.Context, req resource.ReadRequest, r
 	defer cancel()
 
 	// Get the instance
-	instance, err := r.client.GetInstance(data.Name.ValueString())
+	instance, err := r.client.GetInstance(ctx, data.Name.ValueString())
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, ErrInstanceNotFound) {
 			// Instance doesn't exist, remove from state
 			resp.State.RemoveResource(ctx)
 			return
@@ -303,7 +303,7 @@ func (r *InstanceResource) Delete(ctx context.Context, req resource.DeleteReques
 	// Delete the instance
 	tflog.Trace(ctx, "deleting multipass instance", map[string]interface{}{"name": data.Name.ValueString()})
 
-	err := r.client.DeleteInstance(data.Name.ValueString(), true)
+	err := r.client.DeleteInstance(ctx, data.Name.ValueString(), true)
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to delete instance, got error: %s", err))
 		return
