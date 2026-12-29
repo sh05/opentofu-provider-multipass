@@ -1,5 +1,8 @@
 default: testacc
 
+BINARY_NAME ?= terraform-provider-multipass
+VERSION ?= 0.1.0
+
 # Run acceptance tests
 .PHONY: testacc
 testacc:
@@ -8,25 +11,25 @@ testacc:
 # Build the provider
 .PHONY: build
 build:
-	go build -o opentofu-provider-multipass
+	go build -o $(BINARY_NAME) .
 
 # Install the provider locally for development
 .PHONY: install-local
 install-local: build
 	@OS_ARCH=$$(go env GOOS)_$$(go env GOARCH) && \
-	mkdir -p ~/.opentofu/plugins/registry.opentofu.org/sh05/multipass/0.1.0/$$OS_ARCH && \
-	cp opentofu-provider-multipass ~/.opentofu/plugins/registry.opentofu.org/sh05/multipass/0.1.0/$$OS_ARCH/ && \
-	echo "Provider installed for $$OS_ARCH"
+	mkdir -p ~/.terraform.d/plugins/registry.opentofu.org/sh05/multipass/$(VERSION)/$$OS_ARCH && \
+	cp $(BINARY_NAME) ~/.terraform.d/plugins/registry.opentofu.org/sh05/multipass/$(VERSION)/$$OS_ARCH/ && \
+	echo "Provider installed to ~/.terraform.d/plugins/registry.opentofu.org/sh05/multipass/$(VERSION)/$$OS_ARCH/$(BINARY_NAME)"
 
 # Run unit tests
 .PHONY: test
 test:
-	go test -v ./...
+	go test -race -v ./...
 
 # Run tests with coverage
 .PHONY: test-coverage
 test-coverage:
-	go test -v -cover ./...
+	go test -race -v -cover ./...
 
 # Generate documentation
 .PHONY: docs
@@ -46,7 +49,7 @@ lint:
 # Clean build artifacts
 .PHONY: clean
 clean:
-	rm -f opentofu-provider-multipass
+	rm -f terraform-provider-multipass opentofu-provider-multipass
 	go clean
 
 # Download dependencies
@@ -66,14 +69,14 @@ dev: clean deps fmt test lint build
 # Release build
 .PHONY: release
 release:
-	goreleaser release --rm-dist
+	goreleaser release --clean
 
 # Install development tools
 .PHONY: tools
 tools:
 	go install github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@latest
-	go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
-	go install github.com/goreleaser/goreleaser@latest
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+	go install github.com/goreleaser/goreleaser/v2@latest
 
 .PHONY: help
 help:

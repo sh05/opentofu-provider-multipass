@@ -9,8 +9,8 @@ import (
 	"github.com/sh05/terraform-provider-multipass/internal/provider"
 )
 
-//go:generate terraform fmt -recursive ./examples/
-//go:generate go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs
+//go:generate tofu fmt -recursive ./examples/
+//go:generate go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@latest generate --provider-name multipass
 
 var (
 	version string = "dev"
@@ -23,7 +23,7 @@ func main() {
 	flag.Parse()
 
 	opts := providerserver.ServeOpts{
-		Address:         "registry.terraform.io/sh05/multipass",
+		Address:         "registry.opentofu.org/sh05/multipass",
 		Debug:           debug,
 		ProtocolVersion: 6,
 	}

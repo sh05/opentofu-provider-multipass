@@ -38,6 +38,7 @@ terraform.rc
 
 # Go build artifacts
 terraform-provider-multipass
+opentofu-provider-multipass
 dist/
 *.exe
 *.exe~
@@ -81,6 +82,3 @@ dist/
 *.tar.gz
 *.zip
 *SHA256SUMS*
-
-# Generated documentation
-docs/
