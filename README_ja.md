@@ -54,7 +54,18 @@ cd terraform-provider-multipass
 make install-local
 ```
 
-これにより、ローカル開発用にプロバイダーが `~/.opentofu/plugins/` にインストールされます。
+これにより、ローカル開発用プロバイダーバイナリ（`terraform-provider-multipass`）が `~/.terraform.d/plugins/registry.opentofu.org/sh05/multipass/0.1.0/<os>_<arch>/` にインストールされ、OpenTofu がローカルファイルシステムミラーとして自動認識します。
+
+ビルドのたびに再インストールせず開発したい場合は、`~/.tofurc` で `dev_overrides` を設定することもできます：
+
+```hcl
+provider_installation {
+  dev_overrides {
+    "registry.opentofu.org/sh05/multipass" = "/path/to/repo"
+  }
+  direct {}
+}
+```
 
 ## 使用方法
 
@@ -142,12 +153,12 @@ runcmd:
 Multipass Ubuntuインスタンスを管理します。
 
 **引数：**
-- `name`（必須） - インスタンス名
-- `image`（オプション） - Ubuntuイメージ（デフォルト：最新LTS）
-- `cpu`（オプション） - CPU数
-- `memory`（オプション） - メモリ割り当て（例："1G"、"512M"）
-- `disk`（オプション） - ディスク容量（例："5G"、"10G"）
-- `cloud_init`（オプション） - Cloud-init設定ファイルのパス
+- `name`（必須） - インスタンス名（1〜63文字、英字始まり・英数字終わり、英数字とハイフンのみ）
+- `image`（オプション） - Ubuntuイメージ（例："22.04"、"24.04"。未指定時は Multipass 既定の最新 LTS）
+- `cpu`（オプション） - CPU数（正の整数、最小: 1）
+- `memory`（オプション） - メモリ割り当て（例："1G"、"512M"、"1.5G"。最小: 512M）
+- `disk`（オプション） - ディスク容量（例："5G"、"10G"。最小: 1G）
+- `cloud_init`（オプション） - Cloud-init設定ファイルのパスまたはURL
 - `timeouts`（オプション） - タイムアウト設定ブロック
   - `create`（オプション） - インスタンス作成のタイムアウト（デフォルト：15分）
   - `read`（オプション） - インスタンス読み込みのタイムアウト（デフォルト：5分）
@@ -157,6 +168,8 @@ Multipass Ubuntuインスタンスを管理します。
 **属性：**
 - `id` - インスタンス識別子（名前と同じ）
 - `state` - 現在のインスタンス状態
+- `release` - インスタンスで動作中の Ubuntu リリース
+- `image_hash` - インスタンス起動に使用されたイメージハッシュ
 - `ipv4` - インスタンスに割り当てられたIPv4アドレスのリスト
 
 ### データソース
@@ -177,7 +190,7 @@ Multipassインスタンスの情報を照会します。
 ### 前提条件
 
 - Go 1.23以上
-- Terraform 1.0以上
+- OpenTofu 1.6以上（または Terraform 1.0以上）
 - MultipassがインストールされてPATHでアクセス可能
 
 ### ビルド
@@ -260,15 +273,22 @@ tofu apply
 
 ### リリースプロセス
 
-このプロジェクトは自動リリース用に[GoReleaser](https://goreleaser.com/)を使用します：
+このプロジェクトは自動リリース用に [GoReleaser](https://goreleaser.com/) v2 と GitHub Actions（`.github/workflows/release.yml`）を使用します：
+
+1. 以下の GitHub Actions Secrets を設定します：
+   - `GPG_PRIVATE_KEY` - チェックサム署名用の ASCII armor 形式 GPG 秘密鍵
+   - `PASSPHRASE` - GPG 秘密鍵のパスフレーズ
+   - `GPG_FINGERPRINT` - 署名鍵フィンガープリント（省略時はインポートした鍵のフィンガープリントを使用）
+2. バージョンタグを作成してプッシュします：
 
 ```bash
-# 新しいタグを作成
 git tag v0.1.0
 git push origin v0.1.0
-
-# GoReleaserが自動的にバイナリ付きのリリースを作成
 ```
+
+GoReleaser が `terraform-provider-multipass_<version>_<os>_<arch>.zip`、`terraform-registry-manifest.json`（Protocol v6.0）、および署名付きチェックサムを含むドラフトリリースを作成します。
+
+> **OpenTofu Registry 公開時の注意:** OpenTofu Registry は `{owner}/terraform-provider-{name}` 形式のパブリック GitHub リポジトリ名を要求します（現在は `sh05/opentofu-provider-multipass`）。`opentofu/registry` へ登録申請する前にリポジトリ名を変更してください。
 
 ## ライセンス
 

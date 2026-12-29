@@ -54,7 +54,18 @@ cd terraform-provider-multipass
 make install-local
 ```
 
-This installs the provider to `~/.opentofu/plugins/` for local development.
+This installs the provider binary (`terraform-provider-multipass`) to `~/.terraform.d/plugins/registry.opentofu.org/sh05/multipass/0.1.0/<os>_<arch>/`, which OpenTofu automatically discovers as a local filesystem mirror.
+
+For active development without reinstalling on every change, you can also configure `dev_overrides` in `~/.tofurc`:
+
+```hcl
+provider_installation {
+  dev_overrides {
+    "registry.opentofu.org/sh05/multipass" = "/path/to/repo"
+  }
+  direct {}
+}
+```
 
 ## Usage
 
@@ -142,12 +153,12 @@ runcmd:
 Manages a Multipass Ubuntu instance.
 
 **Arguments:**
-- `name` (Required) - Instance name
-- `image` (Optional) - Ubuntu image (default: latest LTS)
-- `cpu` (Optional) - Number of CPUs
-- `memory` (Optional) - Memory allocation (e.g., "1G", "512M")
-- `disk` (Optional) - Disk space (e.g., "5G", "10G")
-- `cloud_init` (Optional) - Path to cloud-init configuration file
+- `name` (Required) - Instance name (1-63 chars, starts with a letter, ends with alphanumeric, letters/digits/hyphens only)
+- `image` (Optional) - Ubuntu image (e.g., "22.04", "24.04"; defaults to latest LTS via Multipass)
+- `cpu` (Optional) - Number of CPUs (positive integer, minimum: 1)
+- `memory` (Optional) - Memory allocation (e.g., "1G", "512M", "1.5G"; minimum: 512M)
+- `disk` (Optional) - Disk space (e.g., "5G", "10G"; minimum: 1G)
+- `cloud_init` (Optional) - Path or URL to cloud-init configuration file
 - `timeouts` (Optional) - Timeout configuration block
   - `create` (Optional) - Timeout for instance creation (default: 15 minutes)
   - `read` (Optional) - Timeout for instance reads (default: 5 minutes)
@@ -157,6 +168,8 @@ Manages a Multipass Ubuntu instance.
 **Attributes:**
 - `id` - Instance identifier (same as name)
 - `state` - Current instance state
+- `release` - Ubuntu release running on the instance
+- `image_hash` - Hash of the image used to launch the instance
 - `ipv4` - List of IPv4 addresses assigned to the instance
 
 ### Data Sources
@@ -177,7 +190,7 @@ Queries information about Multipass instances.
 ### Prerequisites
 
 - Go 1.23 or later
-- Terraform 1.0 or later
+- OpenTofu 1.6+ (or Terraform 1.0+)
 - Multipass installed and accessible in PATH
 
 ### Building
@@ -260,15 +273,22 @@ The provider is built using the modern [Terraform Plugin Framework](https://deve
 
 ### Release Process
 
-This project uses [GoReleaser](https://goreleaser.com/) for automated releases:
+This project uses [GoReleaser](https://goreleaser.com/) v2 and GitHub Actions (`.github/workflows/release.yml`) for automated releases:
+
+1. Configure the following GitHub Actions Secrets:
+   - `GPG_PRIVATE_KEY` - ASCII-armored private GPG key used to sign checksums
+   - `PASSPHRASE` - Passphrase for the GPG private key
+   - `GPG_FINGERPRINT` - Optional explicit signing key fingerprint (falls back to the imported key fingerprint)
+2. Create and push a version tag:
 
 ```bash
-# Create a new tag
 git tag v0.1.0
 git push origin v0.1.0
-
-# GoReleaser will automatically create a release with binaries
 ```
+
+GoReleaser builds multi-platform archives named `terraform-provider-multipass_<version>_<os>_<arch>.zip`, includes `terraform-registry-manifest.json` (Protocol v6.0), and creates a draft release with signed checksums.
+
+> **Note for OpenTofu Registry submission:** The OpenTofu Registry requires public GitHub repositories to follow the `{owner}/terraform-provider-{name}` naming pattern (currently this repository is hosted as `sh05/opentofu-provider-multipass`). Rename the repository accordingly before submitting to `opentofu/registry`.
 
 ## License
 
