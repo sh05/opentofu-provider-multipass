@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Instances are saved to state right after launch, so a later failure during creation (e.g. an invalid mount source) no longer leaves an untracked VM behind
+- The first apply after `import` no longer replaces the instance: launch-time attributes are recorded with a warning, and `cpu`/`memory`/`disk` are only changed if they differ from the actual values
+- Resizing a `Suspended` instance, or changing it to `Stopped`, now resumes it first instead of failing
+- A failed resize now restores the previous power state instead of leaving the instance stopped
+
+### Changed
+- The mount example uses a directory under the home directory, because Multipass on macOS may deny access to directories under `/tmp`
+
 ## [0.1.0] - 2027-01-02
 
 ### Added

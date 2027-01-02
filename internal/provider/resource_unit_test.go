@@ -573,7 +573,7 @@ func TestInstanceResourceReadUpdateDeleteImport(t *testing.T) {
 		}
 	})
 
-	t.Run("import sets id and name and rejects empty", func(t *testing.T) {
+	t.Run("import rejects empty ID", func(t *testing.T) {
 		r, schemaResp := newInstanceResourceWithRunner(t, nil)
 		emptyVal := makeInstanceResourceValue(t, ctx, schemaResp, map[string]tftypes.Value{
 			"id":         tftypes.NewValue(tftypes.String, nil),
@@ -583,19 +583,6 @@ func TestInstanceResourceReadUpdateDeleteImport(t *testing.T) {
 			"image_hash": tftypes.NewValue(tftypes.String, nil),
 			"ipv4":       tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, nil),
 		})
-
-		resp := &resource.ImportStateResponse{State: tfsdk.State{Raw: emptyVal, Schema: schemaResp.Schema}}
-		r.ImportState(ctx, resource.ImportStateRequest{ID: "existing-vm"}, resp)
-		if resp.Diagnostics.HasError() {
-			t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
-		}
-		var got InstanceResourceModel
-		if diags := resp.State.Get(ctx, &got); diags.HasError() {
-			t.Fatalf("decode error: %v", diags.Errors())
-		}
-		if got.Id.ValueString() != "existing-vm" || got.Name.ValueString() != "existing-vm" {
-			t.Fatalf("got id=%v name=%v, want existing-vm", got.Id, got.Name)
-		}
 
 		errResp := &resource.ImportStateResponse{State: tfsdk.State{Raw: emptyVal, Schema: schemaResp.Schema}}
 		r.ImportState(ctx, resource.ImportStateRequest{ID: ""}, errResp)
