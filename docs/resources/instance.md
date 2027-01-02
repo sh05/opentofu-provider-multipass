@@ -70,7 +70,9 @@ resource "multipass_instance" "dev" {
 
   mounts = [
     {
-      source = "/tmp/shared"
+      # On macOS, prefer a directory under your home: Multipass may deny the guest
+      # access to directories under /tmp because of their group ownership.
+      source = pathexpand("~/shared")
       target = "/home/ubuntu/shared"
       type   = "classic"
     }
@@ -156,4 +158,8 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 # Import an existing Multipass instance
 tofu import multipass_instance.example existing-instance-name
+
+# Multipass does not report launch-time settings (image, cloud_init, cloud_init_content,
+# bridged, networks). The first apply after import records them in state with a warning
+# instead of replacing the instance, so make sure they match the existing instance.
 ```

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
@@ -14,8 +15,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -105,7 +104,7 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				MarkdownDescription: "Ubuntu image to use (e.g. 'ubuntu', '22.04', '24.04')",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					replaceStringUnlessImported(),
 				},
 			},
 			"cpu": schema.StringAttribute{
@@ -142,7 +141,7 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				MarkdownDescription: "Path or URL to a cloud-init configuration file. Conflicts with `cloud_init_content`.",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					replaceStringUnlessImported(),
 				},
 				Validators: []validator.String{
 					cloudInitValidator{},
@@ -152,7 +151,7 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				MarkdownDescription: "Inline cloud-init user-data YAML content passed to Multipass via stdin (`--cloud-init -`). Conflicts with `cloud_init`.",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					replaceStringUnlessImported(),
 				},
 				Validators: []validator.String{
 					cloudInitContentValidator{},
@@ -162,14 +161,14 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				MarkdownDescription: "Attach the instance to the configured bridged network (`multipass launch --bridged`).",
 				Optional:            true,
 				PlanModifiers: []planmodifier.Bool{
-					boolplanmodifier.RequiresReplace(),
+					replaceBoolUnlessImported(),
 				},
 			},
 			"networks": schema.ListNestedAttribute{
 				MarkdownDescription: "Additional network interfaces to attach at launch time (`multipass launch --network`).",
 				Optional:            true,
 				PlanModifiers: []planmodifier.List{
-					listplanmodifier.RequiresReplace(),
+					replaceListUnlessImported(),
 				},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
@@ -398,6 +397,17 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 
 	data.Id = data.Name
 
+	// The VM exists from here on. Save it to state before any further step can fail,
+	// so that a later error marks the resource as tainted instead of orphaning the VM.
+	data.State = types.StringNull()
+	data.Release = types.StringNull()
+	data.ImageHash = types.StringNull()
+	data.IPv4 = types.ListValueMust(types.StringType, []attr.Value{})
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	if !data.Mounts.IsNull() && !data.Mounts.IsUnknown() {
 		resp.Diagnostics.Append(r.reconcileMounts(ctx, data.Name.ValueString(), types.SetNull(data.Mounts.ElementType(ctx)), data.Mounts)...)
 		if resp.Diagnostics.HasError() {
@@ -520,40 +530,61 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 	}
 	currentState := current.State
 
-	cpuChanged := !data.CPU.Equal(state.CPU) && !data.CPU.IsNull()
-	memoryChanged := !data.Memory.Equal(state.Memory) && !data.Memory.IsNull()
-	diskChanged := !data.Disk.Equal(state.Disk) && !data.Disk.IsNull()
-	needsResize := cpuChanged || memoryChanged || diskChanged
+	imported, diags := isImported(ctx, req.Private)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	var changes []instanceSetting
+	for _, c := range []struct {
+		key         string
+		plan, state types.String
+	}{
+		{"cpus", data.CPU, state.CPU},
+		{"memory", data.Memory, state.Memory},
+		{"disk", data.Disk, state.Disk},
+	} {
+		if c.plan.IsNull() || c.plan.Equal(c.state) {
+			continue
+		}
+		// The size is not tracked in state yet (e.g. after import), so ask Multipass
+		// before stopping the VM for a value that it already has.
+		if c.state.IsNull() && r.settingMatches(ctx, name, c.key, c.plan.ValueString()) {
+			continue
+		}
+		changes = append(changes, instanceSetting{key: c.key, value: c.plan.ValueString()})
+	}
+	needsResize := len(changes) > 0
 
 	if needsResize {
-		if currentState != "Stopped" {
-			if err := r.client.StopInstance(ctx, name); err != nil {
-				resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to stop instance for resize, got error: %s", err))
-				return
-			}
-			currentState = "Stopped"
+		if err := r.reconcilePowerState(ctx, name, currentState, "Stopped"); err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to stop instance for resize, got error: %s", err))
+			return
 		}
-		if cpuChanged {
-			if err := r.client.SetInstanceConfig(ctx, name, "cpus", data.CPU.ValueString()); err != nil {
-				resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update CPU configuration, got error: %s", err))
-				return
-			}
-		}
-		if memoryChanged {
-			if err := r.client.SetInstanceConfig(ctx, name, "memory", data.Memory.ValueString()); err != nil {
-				resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update memory configuration, got error: %s", err))
-				return
-			}
-		}
-		if diskChanged {
-			if err := r.client.SetInstanceConfig(ctx, name, "disk", data.Disk.ValueString()); err != nil {
-				resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update disk configuration, got error: %s", err))
+		currentState = "Stopped"
+
+		for _, c := range changes {
+			if err := r.client.SetInstanceConfig(ctx, name, c.key, c.value); err != nil {
+				resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update %s configuration, got error: %s", c.key, err))
+				if err := r.reconcilePowerState(ctx, name, currentState, current.State); err != nil {
+					resp.Diagnostics.AddWarning("Instance Left Stopped", fmt.Sprintf("Unable to restore instance %q to %s after the failed resize: %s", name, current.State, err))
+				}
 				return
 			}
 		}
 	}
 
-	resp.Diagnostics.Append(r.reconcileMounts(ctx, name, state.Mounts, data.Mounts)...)
+	priorMounts := state.Mounts
+	if imported && priorMounts.IsNull() {
+		priorMounts, diags = existingMountsForPlan(ctx, current, data.Mounts)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+
+	resp.Diagnostics.Append(r.reconcileMounts(ctx, name, priorMounts, data.Mounts)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -581,6 +612,10 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 	r.updateModelFromInstance(&data, refreshed)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	if imported && !resp.Diagnostics.HasError() {
+		// The configuration has been adopted; normal replacement rules apply from now on.
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, importedPrivateKey, nil)...)
+	}
 }
 
 func (r *InstanceResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -626,6 +661,56 @@ func (r *InstanceResource) ImportState(ctx context.Context, req resource.ImportS
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), req.ID)...)
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, importedPrivateKey, []byte("true"))...)
+}
+
+// instanceSetting is a "local.<name>.<key>" value to apply with multipass set.
+type instanceSetting struct {
+	key   string
+	value string
+}
+
+// settingMatches reports whether Multipass already has the wanted value. Any failure
+// counts as a mismatch, so the caller falls back to applying the value.
+func (r *InstanceResource) settingMatches(ctx context.Context, name, key, want string) bool {
+	got, err := r.client.GetInstanceConfig(ctx, name, key)
+	if err != nil {
+		tflog.Debug(ctx, "unable to read instance setting", map[string]any{"name": name, "key": key, "error": err.Error()})
+		return false
+	}
+	if key == "cpus" {
+		return got == want
+	}
+	// Multipass prints sizes like "5.0GiB".
+	gotBytes, err := parseSizeToBytes(strings.TrimSuffix(got, "iB"))
+	if err != nil {
+		return false
+	}
+	wantBytes, err := parseSizeToBytes(want)
+	return err == nil && gotBytes.Cmp(wantBytes) == 0
+}
+
+// existingMountsForPlan returns the mounts already on an imported instance whose targets
+// are also in the plan. Multipass refuses to mount over them, so they must be reconciled.
+func existingMountsForPlan(ctx context.Context, instance *common.MultipassInstance, plan types.Set) (types.Set, diag.Diagnostics) {
+	planMounts, diags := decodeMounts(ctx, plan)
+	if diags.HasError() {
+		return plan, diags
+	}
+	existing := []MountModel{}
+	for _, m := range planMounts {
+		if info, ok := instance.Mounts[m.Target.ValueString()]; ok {
+			existing = append(existing, MountModel{
+				Source: types.StringValue(info.SourcePath),
+				Target: m.Target,
+				UIDMap: types.ListNull(types.StringType),
+				GIDMap: types.ListNull(types.StringType),
+			})
+		}
+	}
+	set, setDiags := types.SetValueFrom(ctx, plan.ElementType(ctx), existing)
+	diags.Append(setDiags...)
+	return set, diags
 }
 
 // updateModelFromInstance updates computed resource fields from a Multipass instance
@@ -708,6 +793,13 @@ func (r *InstanceResource) reconcilePowerState(ctx context.Context, name, curren
 	case "Running":
 		return r.client.StartInstance(ctx, name)
 	case "Stopped":
+		if currentState == "Suspended" {
+			// Multipass refuses to stop a suspended instance without --force, which would
+			// discard the saved memory. Resume it first so the guest shuts down cleanly.
+			if err := r.client.StartInstance(ctx, name); err != nil {
+				return err
+			}
+		}
 		return r.client.StopInstance(ctx, name)
 	case "Suspended":
 		if currentState == "Stopped" {

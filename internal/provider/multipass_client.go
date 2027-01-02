@@ -400,6 +400,22 @@ func (c *MultipassClient) ListNetworks(ctx context.Context) ([]common.MultipassN
 	return networkList.List, nil
 }
 
+// GetInstanceConfig reads a "local.<name>.<key>" setting such as cpus, memory, or disk.
+func (c *MultipassClient) GetInstanceConfig(ctx context.Context, name, key string) (string, error) {
+	args := []string{"get", fmt.Sprintf("local.%s.%s", name, key)}
+	tflog.Debug(ctx, "Executing multipass command", map[string]any{
+		"binary": c.binaryPath,
+		"args":   args,
+	})
+
+	stdout, stderr, err := c.runner(ctx, nil, c.binaryPath, args...)
+	if err != nil {
+		return "", fmt.Errorf("failed to get %s for instance %s: %w, output: %s", key, name, err, formatCommandOutput(stdout, stderr))
+	}
+
+	return strings.TrimSpace(string(stdout)), nil
+}
+
 // SetInstanceConfig updates a stopped instance setting via `multipass set local.<name>.<key>=<value>`.
 func (c *MultipassClient) SetInstanceConfig(ctx context.Context, name, key, value string) error {
 	args := []string{"set", fmt.Sprintf("local.%s.%s=%s", name, key, value)}

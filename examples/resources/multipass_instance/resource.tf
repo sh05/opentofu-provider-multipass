@@ -55,7 +55,9 @@ resource "multipass_instance" "dev" {
 
   mounts = [
     {
-      source = "/tmp/shared"
+      # On macOS, prefer a directory under your home: Multipass may deny the guest
+      # access to directories under /tmp because of their group ownership.
+      source = pathexpand("~/shared")
       target = "/home/ubuntu/shared"
       type   = "classic"
     }
